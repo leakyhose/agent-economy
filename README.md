@@ -168,12 +168,13 @@ which is kept in memory for that one run and dropped when it stops. One village 
 time; everyone else watches it. A run stops by itself after `MAX_ROUNDS`.
 
 ```bash
-railway up            # or: docker build -t settlers . && docker run -p 8787:8787 settlers
+docker build -t settlers . && docker run -p 8787:8787 settlers
 ```
 
-Hosts like Railway do not allow containers io_uring, which Agave 3 and later require, so the
+Most container hosts do not allow io_uring, which Agave 3 and later require, so the
 image runs the 2.2 validator and a copy of the program compiled for it (`chain/prebuilt`).
-After changing `lib.rs`, rebuild that copy as the Dockerfile's comment says.
+After changing `lib.rs`, rebuild that copy as the Dockerfile's comment says. On ARM the
+validator is compiled from source, since Anza publishes no Linux ARM build.
 
 ### Headless
 

@@ -1,8 +1,22 @@
 # The hosted site: one container that serves the island and the dashboard, runs the village,
 # and starts a Solana validator of its own for each run (server.mjs, MANAGED_VALIDATOR).
 #   docker build -t settlers . && docker run -p 8787:8787 settlers
-FROM node:22-bookworm-slim
+# On ARM, Anza ships no Linux build, so the validator is compiled from source (about an hour).
+# --build-arg AGAVE_ARM64=<image with /out/solana*> skips that.
+ARG AGAVE_ARM64=agave-arm64-build
 
+FROM rust:1.84.1-bookworm AS agave-arm64-build
+RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-dev llvm libudev-dev libssl-dev pkg-config protobuf-compiler libprotobuf-dev cmake zlib1g-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 -b v2.2.20 https://github.com/anza-xyz/agave.git /agave
+WORKDIR /agave
+RUN cargo build --release --bin solana-test-validator --bin solana --bin solana-keygen \
+ && mkdir /out && cp target/release/solana-test-validator target/release/solana target/release/solana-keygen /out/ \
+ && rm -rf target
+
+FROM ${AGAVE_ARM64} AS agave-arm64
+
+FROM node:22-bookworm-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates bzip2 python3 procps \
  && rm -rf /var/lib/apt/lists/*
 
@@ -12,8 +26,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 # loads SBPF v0 only, which is why the program is shipped prebuilt in that format (below) and
 # why purse transactions ask for a bigger compute budget (backend/src/chain.mjs).
 ENV HOME=/root
-RUN sh -c "$(curl -sSfL https://release.anza.xyz/v2.2.20/install)"
 ENV PATH="/root/.local/share/solana/install/active_release/bin:${PATH}"
+
+FROM base AS solana-amd64
+RUN sh -c "$(curl -sSfL https://release.anza.xyz/v2.2.20/install)"
+
+FROM base AS solana-arm64
+COPY --from=agave-arm64 /out/ /usr/local/bin/
+
+FROM solana-${TARGETARCH}
 # The keeper's keypair (chain.mjs reads ~/.config/solana/id.json). It only ever signs on the
 # container's own throwaway validator.
 RUN solana-keygen new --no-bip39-passphrase --silent -o /root/.config/solana/id.json
