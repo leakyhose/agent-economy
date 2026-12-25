@@ -419,6 +419,15 @@ export function makeTools(W, a) {
       skills: a.skills, netWood: W.netWood(a), debt: a.debt, dueIn: W.roundsUntilDue(a),
       maxLoan: W.maxLoan(a, W.freePledge(a)),
       yields: { food: CFG.TASKS.gather_food.yield * W.skill(a, 'gather_food') * W.catch(), wood: CFG.TASKS.gather_wood.yield * W.skill(a, 'gather_wood') },
+      // the rest of what observe() says in words: the round, the cost of credit, last round's book, what tore or sold
+      round: W.round + 1, rate: W.ratePerRound(), term: W.termRounds(), traded: GOODS.map((_, g) => W.traded(g)),
+      book: Object.fromEntries(GOODS.map((g, i) => { const L = W.lastLadder?.[i]; return [g, { offered: L?.offered ?? 0, wanted: L?.wanted ?? 0, sold: L?.sold ?? 0,
+        bid: (L?.bids.top[0]?.[0] ?? 0) / 100, ask: (L?.asks.top[0]?.[0] ?? 0) / 100,
+        bids: (L?.bids.top ?? []).map(l => l[0] / 100), asks: (L?.asks.top ?? []).map(l => l[0] / 100) }]; })),
+      // what its shopping list will pay at most, as observe() quotes it
+      ceiling: Object.fromEntries(GOODS.map((g, i) => [g, (a.shop[i]?.max ?? 0) / 100])),
+      reserve: { food: W.stallReserve(a, FOOD), wood: W.stallReserve(a, WOOD) }, target: { food: W.shopTarget(a, FOOD), wood: W.shopTarget(a, WOOD), smoked: W.shopTarget(a, SMOKED) },
+      due: { food: W.roundUse(a, FOOD), wood: W.roundUse(a, WOOD), smoked: W.roundUse(a, SMOKED) }, lastJob: a.lastJob?.task ?? null,
     };
   }
 

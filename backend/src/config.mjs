@@ -64,6 +64,9 @@ export const CFG = {
   // no zero-catch shifts, no one-unit trade setting the price everything is valued at.
   MEAL: 5,                                            // food per lifestyle level per meal: lifestyle 2 eats 10
   FIRE_WOOD: 3,                                       // wood a fire burns each time it is fed
+  // How fast the scripted villagers think: 1 = as long as a model takes (stub.mjs thinkMs), 0 = at once.
+  // A headless run goes at full speed unless told otherwise.
+  STUB_PACE: env.STUB_PACE != null && env.STUB_PACE !== '' ? Math.max(0, +env.STUB_PACE || 0) : (+env.RUN_ROUNDS || +env.RUN_SECONDS) ? 0 : 1,
   RUN_SECONDS: +env.RUN_SECONDS || 0,                 // 0 = run forever
   RUN_ROUNDS:  +env.RUN_ROUNDS  || 0,                 // headless: stop after this many rounds (RUN_SECONDS, if set too, is the ceiling)
   PORT:        +env.PORT        || 8787,
@@ -273,12 +276,11 @@ export const CFG = {
   // What a round is expected to take, in ms. The bank's interest is a rate per ROUND
   // (BANK.RATE_PER_ROUND) and the chain can only count slots, so the on-chain interest
   // period is set to this many ms of slots at the measured slot length: one round.
-  // 6.0s is what 100 LLM villagers measure at with the quorum close and 100ms slots
-  // (6.4s including the rounds where the provider was rate-limiting us). A run whose rounds
-  // are longer or shorter than this pays interest in that proportion — what the agents are
-  // shown (world.mjs ratePerRound, from the MEASURED round) is always the truth, so the
-  // number they act on is never the number they were promised in the abstract. A village of
-  // 30 runs at ~3.6s, so set this if you want its credit priced like the big one's.
+  // Unless it is set here, server.mjs works it out for each run: DECIDE_MS_EXPECTED (how long 30
+  // villagers take to decide, with the quorum close) plus the settling at the measured slot length.
+  // A run whose rounds are longer or shorter than that pays interest in that proportion — what the
+  // agents are shown (world.mjs ratePerRound, from the MEASURED round) is always the truth.
+  DECIDE_MS_EXPECTED: 5300,
   ROUND_MS_EXPECTED: +env.ROUND_MS_EXPECTED || 6000,
   // cents: food, wood, nets, smoked fish, houses. Houses open near what one costs to make,
   // not at a token cent: a house nobody has bought yet is still the village's biggest asset,

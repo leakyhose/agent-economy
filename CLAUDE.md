@@ -71,6 +71,14 @@ With no dials touched, prices hold a level only since smoked fish was added (202
 it, output grew against a fixed money supply and the index fell all run. Borrowing does not
 respond to the interest rate (0.2%, 0.79% and 2.5% a round gave about the same lending).
 
+Two free checks on the scripted villagers (`PROVIDER=stub`, `brains/stub.mjs` and `voice.mjs`). Run
+both after touching either file, and judge on several seeds, since one run is noisy:
+
+```bash
+node backend/scripts/watch.mjs runs/<a> [runs/<b>] --show   # what a viewer would notice; works on model runs too
+node backend/scripts/signs.mjs [--only famine,cold]         # shock one dial, check which way things move (needs the validator)
+```
+
 Change one thing per run: `PROVIDER`, `MODEL`, `REASONING_EFFORT` (none | low | medium | high)
 or `SERVICE_TIER`. Keep `AGENTS`, `SEED` and the dials the same, and cap by `RUN_ROUNDS`, not
 time. Two identical gpt-6-luna runs on 2026-10-04 agreed closely (houses 157 vs 159, price
