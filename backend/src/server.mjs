@@ -201,6 +201,9 @@ async function begin({ provider: choice, model, agents, apiKey } = {}) {
   // the same round. Measured once here and written back to CFG, which world.mjs reads live,
   // so neither the slot length nor the round length changes the rate the dial names.
   CFG.SLOT_MS = Math.round(await chain.measureSlotMs());
+  // A round is the decisions plus about 4.6 slots of settling, whether slots last 120ms or 400ms. Assumed
+  // to be 6s everywhere, it charged the hosted site's villagers a quarter more than the dial says.
+  if (!process.env.ROUND_MS_EXPECTED) CFG.ROUND_MS_EXPECTED = Math.round(CFG.DECIDE_MS_EXPECTED * (brain.name === 'stub' ? CFG.STUB_PACE : 1) + 4.6 * CFG.SLOT_MS);
   const roundSlots = Math.max(1, Math.round(CFG.ROUND_MS_EXPECTED / CFG.SLOT_MS));
   console.log(`slot ${CFG.SLOT_MS}ms measured — a round of interest is ${roundSlots} slots ` +
     `(${(CFG.ROUND_MS_EXPECTED / 1000).toFixed(1)}s), ${(B.RATE_PER_ROUND * 100).toFixed(2)}% a round`);
@@ -224,8 +227,11 @@ async function begin({ provider: choice, model, agents, apiKey } = {}) {
   const W = createWorld(chain, await chain.fetch(), { onEvent: e => sim && broadcast(e) });
 
   // every run is saved: runs/<timestamp>/events.jsonl + meta.json (+ final.json on stop)
-  const dir = path.join(ROOT, 'runs', new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19));
-  fs.mkdirSync(dir, { recursive: true });
+  // A folder of its own, even when two servers start a run in the same second (scripts/signs.mjs).
+  fs.mkdirSync(path.join(ROOT, 'runs'), { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  let dir = path.join(ROOT, 'runs', stamp);
+  for (let k = 2; ; k++) { try { fs.mkdirSync(dir); break; } catch (e) { if (e.code !== 'EEXIST') throw e; dir = path.join(ROOT, 'runs', `${stamp}-${k}`); } }
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
     startedAt: new Date().toISOString(), provider: brain.name,
     program: PROGRAM_ID.toBase58(), ledger: chain.ledger.publicKey.toBase58(),
@@ -312,8 +318,14 @@ async function begin({ provider: choice, model, agents, apiKey } = {}) {
       console.log(`paused after round ${W.round}`);
     }
     if (sim.paused) {
-      await new Promise(resolve => { sim.resumeClock = resolve; });
+      const woken = new Promise(resolve => { sim.resumeClock = resolve; });   // before anything waits, or a resume could be missed
+      const slotNow = () => chain.slot().catch(() => W.roundSlot), since = Date.now(), slot = await slotNow();
+      await woken;
       if (sim) sim.resumeClock = null;
+      if (!alive()) return;
+      // A pause is not a round. Counted as one, 40 seconds of it had the villagers of a fast run quoted
+      // seven times the interest they were paying before, and it took a dozen rounds to wear off.
+      W.roundAt += Date.now() - since; W.roundSlot += Math.max(0, await slotNow() - slot);
     }
   }
   // The standing instructions and tool descriptions every villager is given, written to the
@@ -346,6 +358,9 @@ async function begin({ provider: choice, model, agents, apiKey } = {}) {
                           quorum: CFG.DECIDE_QUORUM, quorumNeed: quorum.need,
                           quorumMs: quorum.closedAt() ? quorum.closedAt() - t0 : null,
                           stragglers: res.filter(r => r.straggler).length });
+      // Interest is charged by the clock, so a headless village is held to the round it was priced for.
+      // On a quiet machine this waits for nothing; what a busy one needs is a longer ROUND_MS_EXPECTED.
+      if (brain.name === 'stub' && !CFG.STUB_PACE) await sleep(Math.max(0, t0 + CFG.ROUND_MS_EXPECTED - Date.now()));
       await waitIfPaused();
     }
   }

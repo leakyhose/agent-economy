@@ -97,8 +97,12 @@ export async function connectChain() {
   // different number of slots in the same round and would quietly change the rate. Measured
   // once, at startup (server.mjs turns it into the interest period, and it also sizes the
   // blockhash cache above); CFG.SLOT_MS is the fallback if the read fails.
+  // The validator's own count over its last minute, where it has one: watching a dozen slots go by on a
+  // busy machine came out anywhere from 0.7 to 1.8 times the truth, and that sets the run's interest.
   async function measureSlotMs(overMs = 1200) {
     try {
+      const [s] = await conn.getRecentPerformanceSamples(1).catch(() => []);
+      if (s?.numSlots > 0) return s.samplePeriodSecs * 1000 / s.numSlots;
       const a = await conn.getSlot('confirmed'), t0 = Date.now();
       await new Promise(r => setTimeout(r, overMs));
       const b = await conn.getSlot('confirmed'), dt = Date.now() - t0;
