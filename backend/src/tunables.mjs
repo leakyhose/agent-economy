@@ -178,7 +178,7 @@ export const TUNABLES = [
 ];
 
 export const GROUPS = [
-  { id: 'nature',    title: 'nature & production', blurb: 'what a shift of work brings in' },
+  { id: 'nature',    title: 'nature and production', blurb: 'what a shift of work brings in' },
   { id: 'spoilage',  title: 'spoilage',            blurb: 'what the village loses every round whether it sells or not' },
   { id: 'needs',     title: 'needs',               blurb: 'what people must eat, burn and keep up' },
   { id: 'wellbeing', title: 'wellbeing',           blurb: 'the goal, and so what everything is worth' },
@@ -193,23 +193,23 @@ const BY_KEY = new Map(TUNABLES.map(t => [t.key, t]));
 // A bundle of dials pulled together. Nothing here is a special mechanism — each preset is
 // exactly the slider positions it lists, which is the point: a disaster is a number.
 export const PRESETS = [
-  { id: 'baseline', label: 'baseline', note: 'everything back to the config defaults',
+  { id: 'baseline', label: 'baseline', note: 'Everything back to normal',
     set: () => Object.fromEntries(TUNABLES.filter(t => t.live !== false).map(t => [t.key, DEFAULTS[t.key]])) },
-  { id: 'famine', label: 'bad fishing season', note: 'the lake gives a third of what it did',
+  { id: 'famine', label: 'bad fishing season', note: 'Every catch is a third of the usual',
     set: () => ({ CATCH: 0.35 }) },
-  { id: 'blight', label: 'blight', note: 'food rots four times as fast, so a full larder is no longer safety',
+  { id: 'blight', label: 'blight', note: 'Food rots four times as fast',
     set: () => ({ 'SPOIL.0': 0.4 }) },
-  { id: 'coldsnap', label: 'cold snap', note: 'fires burn three times the wood',
+  { id: 'coldsnap', label: 'cold snap', note: 'Fires burn three times the wood',
     set: () => ({ FIRE_WOOD: 9 }) },
-  { id: 'forestfire', label: 'forest fire', note: 'a cutting shift brings a third of the wood',
+  { id: 'forestfire', label: 'forest fire', note: 'Woodcutters bring back a third as much',
     set: () => ({ 'TASKS.gather_wood.yield': 4 }) },
-  { id: 'hurricane', label: 'hurricane', note: 'houses and nets start being lost every round',
+  { id: 'hurricane', label: 'hurricane', note: 'Each round takes 3% of the houses and 8% of the nets',
     set: () => ({ 'SPOIL.4': 0.03, 'SPOIL.2': 0.08 }) },
-  { id: 'crunch', label: 'credit crunch', note: 'the bank stops lending',
+  { id: 'crunch', label: 'credit crunch', note: 'The bank stops lending',
     set: () => ({ 'BANK.CREDIT': false }) },
-  { id: 'easy', label: 'easy money', note: 'lend against almost the whole value of a pledge',
+  { id: 'easy', label: 'easy money', note: 'The bank lends up to 90% of what is pledged',
     set: () => ({ 'BANK.CREDIT': true, 'BANK.LTV': 0.9 }) },
-  { id: 'boom', label: 'good season', note: 'the water is generous and the forest thick',
+  { id: 'boom', label: 'good season', note: 'Every shift brings in half as much again',
     set: () => ({ CATCH: 1.5, 'TASKS.gather_wood.yield': 18 }) },
 ];
 
@@ -227,13 +227,34 @@ const coerce = (t, raw) => {
 
 export const show = (t, v) => t.bool ? (v ? 'on' : 'off') : (t.fmt ?? n)(v);
 
+// What the page calls a dial, where that is not its label. A label is also read out to the
+// villagers as news, so rewording one for the page would change what the models are told.
+const NAMES = {
+  'TASKS.gather_food.yield': 'catch per shift', 'TASKS.gather_food.netYield': 'catch per shift with a net',
+  'TASKS.gather_wood.yield': 'wood per shift', 'TASKS.craft_net.wood': 'wood per net',
+  'TASKS.smoke_fish.food': 'food used to smoke a batch', 'TASKS.smoke_fish.wood': 'wood used to smoke a batch', 'TASKS.smoke_fish.yield': 'smoked fish per batch',
+  'TASKS.build_house.wood': 'wood per house', 'TASKS.build_house.shifts': 'shifts per house',
+  NET_WEAR: 'chance a net tears each shift', LEARN: 'skill gained per shift', LEARN_CAP: 'most a skill can grow',
+  'SPOIL.0': 'food that rots', 'SPOIL.1': 'wood that rots', 'SPOIL.2': 'nets lost', 'SPOIL.4': 'houses lost',
+  LIFESTYLE_START: 'helpings per meal at the start', HOUSE_UPKEEP: 'wood a house needs each round',
+  'REPRICE.up': 'price rise after selling out', 'REPRICE.down': 'price cut after selling nothing', 'REPRICE.band': 'most a seller may ask, against the last price',
+  BANK_SALE_STEP: 'bank price cut on unsold seized goods', LADDER: 'villagers see the whole order book',
+  'BANK.CREDIT': 'the bank lends', 'BANK.LTV': 'most the bank lends against a pledge', 'BANK.TERM_ROUNDS': 'rounds until a loan is due', 'BANK.RATE_PER_ROUND': 'interest each round',
+  'BANK.LTV_CEILING': 'highest share the Solana program allows', 'BANK.KAPPA': 'bank capital needed against loans',
+  DECIDE_TIMEOUT_MS: 'longest wait for a decision', DECIDE_QUORUM: 'share of villagers a round waits for',
+  'STALL.0.keep': 'food kept back from sale', 'STALL.1.keep': 'wood kept back from sale', 'SHOP.0.target': 'food kept in stock', 'SHOP.1.target': 'wood kept in stock',
+};
+export const nameOf = t => NAMES[t.key] ?? t.label;
+
 // Everything the panel needs to draw itself, with each dial's value right now.
 export const snapshot = () => ({
   groups: GROUPS,
-  presets: PRESETS.map(p => ({ id: p.id, label: p.label, note: p.note })),
+  // an event is on while every dial it pulls sits where it put it
+  presets: PRESETS.map(p => ({ id: p.id, label: p.label, note: p.note,
+    active: p.id !== 'baseline' && Object.entries(p.set()).every(([k, v]) => getVal(k) === v) })),
   rev: REV,
   tunables: TUNABLES.map(t => ({
-    key: t.key, label: t.label, group: t.group, help: t.help ?? '',
+    key: t.key, label: nameOf(t), group: t.group, help: t.help ?? '',
     min: t.min, max: t.max, step: t.step, int: !!t.int, bool: !!t.bool,
     live: t.live !== false, value: getVal(t.key), shown: show(t, getVal(t.key)),
     dflt: DEFAULTS[t.key], moved: getVal(t.key) !== DEFAULTS[t.key],
@@ -270,4 +291,11 @@ export function apply(changes, W = null) {
 }
 
 // Resolve a preset id to the changes it stands for.
-export const preset = id => PRESETS.find(p => p.id === id)?.set() ?? null;
+// `off` puts the dials an event pulled back to their defaults.
+export const preset = (id, off = false) => {
+  const set = PRESETS.find(p => p.id === id)?.set() ?? null;
+  return set && off ? Object.fromEntries(Object.keys(set).map(k => [k, DEFAULTS[k]])) : set;
+};
+// Every dial that acts on a running village, back to its default; the ones for the next
+// village (`live: false`) are what the next village is for, so they stay.
+export const resetLive = () => { for (const t of TUNABLES) if (t.live !== false) setVal(t.key, DEFAULTS[t.key]); REV++; };

@@ -25,7 +25,7 @@
         "an overdue loan can't be topped up.",
         "",
         "The bank's lending is capped by its capital: all loans together, this one",
-        "included, may not exceed `equity × 10_000 / kappa_bps`."
+        "included, may not exceed `equity \u00d7 10_000 / kappa_bps`."
       ],
       "discriminator": [
         228,
@@ -245,18 +245,18 @@
         "Interest is accrued to now first. Then it is allowed when the loan is overdue",
         "(the chain's clock is past the due slot), or on a margin call: when the debt is",
         "more than `margin_bps` of the collateral's value at the last clearing prices,",
-        "i.e. `debt × 10_000 > locked value × margin_bps`. A fire sale that drops a price",
+        "i.e. `debt \u00d7 10_000 > locked value \u00d7 margin_bps`. A fire sale that drops a price",
         "can push other loans under that line.",
         "",
-        "Overdue, with the cash to cover it, the loan is simply repaid — a direct debit at",
+        "Overdue, with the cash to cover it, the loan is simply repaid \u2014 a direct debit at",
         "the loan's own terms: the whole debt (principal plus interest to now) comes out of",
         "the debtor's cash, interest to the bank's equity, principal burned, no penalty,",
         "and every pledged good is released. That rule holds whenever `now > due_slot` and",
-        "`cash ≥ debt`, even if the loan is also under its margin.",
+        "`cash \u2265 debt`, even if the loan is also under its margin.",
         "",
-        "Otherwise — overdue and short of cash, or a margin call before the due slot — it",
+        "Otherwise \u2014 overdue and short of cash, or a margin call before the due slot \u2014 it",
         "is a foreclosure. A penalty of `penalty_bps` of the debt is added, and the bank",
-        "takes the debt plus penalty — never more:",
+        "takes the debt plus penalty \u2014 never more:",
         "1. The debtor's cash is collected first: interest and penalty to the bank's",
         "equity, the rest burned as principal.",
         "2. If that falls short, the bank seizes collateral valued at fire-sale price",
@@ -557,7 +557,7 @@
       "docs": [
         "Pay part of the bank's surplus out to every agent equally. PERMISSIONLESS.",
         "",
-        "The bank must keep `kappa × debt_total` plus `equity_floor` as capital (the",
+        "The bank must keep `kappa \u00d7 debt_total` plus `equity_floor` as capital (the",
         "floor is the seed plus a buffer). Half the equity above that",
         "(`DIVIDEND_SHARE_BPS`) is paid out, never more than the bank's cash, rounded",
         "down to an equal share each. With no surplus this does nothing."
@@ -716,8 +716,8 @@
         "Move real SETTLERS between agents until every purse holds what the ledger says",
         "that agent has.",
         "",
-        "`settle_money` reconciles the *total* — how many coins exist. This reconciles the",
-        "*distribution* — who holds them — and in the same spirit: the client says only",
+        "`settle_money` reconciles the *total* \u2014 how many coins exist. This reconciles the",
+        "*distribution* \u2014 who holds them \u2014 and in the same spirit: the client says only",
         "which agents to look at, and the program derives every transfer from the gap",
         "between a purse's balance and its slot's `cash`. Nothing about a transfer is",
         "taken on the caller's word.",
@@ -808,6 +808,42 @@
         {
           "name": "bumps",
           "type": "bytes"
+        }
+      ]
+    },
+    {
+      "docs": [
+        "Take a place in line, and say what round it is."
+      ],
+      "name": "turn",
+      "discriminator": [
+        176,
+        240,
+        80,
+        242,
+        130,
+        205,
+        248,
+        99
+      ],
+      "accounts": [
+        {
+          "name": "ledger",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "seq",
+          "type": "u16"
+        },
+        {
+          "name": "round",
+          "type": "u16"
         }
       ]
     }
@@ -1027,6 +1063,16 @@
       "code": 6023,
       "name": "CashMismatch",
       "msg": "a purse no longer holds what the village's books say that agent has"
+    },
+    {
+      "code": 6024,
+      "name": "OutOfTurn",
+      "msg": "not this transaction's turn"
+    },
+    {
+      "code": 6025,
+      "name": "BadClock",
+      "msg": "the ledger's clock only runs forwards, and is taken up before anybody borrows"
     }
   ],
   "types": [
@@ -1454,13 +1500,12 @@
             "type": "u16"
           },
           {
-            "name": "_pad",
-            "type": {
-              "array": [
-                "u16",
-                2
-              ]
-            }
+            "name": "clock",
+            "type": "u16"
+          },
+          {
+            "name": "next_seq",
+            "type": "u16"
           },
           {
             "name": "bank",

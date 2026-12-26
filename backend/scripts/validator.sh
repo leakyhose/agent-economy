@@ -35,15 +35,16 @@ trap cleanup EXIT
 # The program is loaded at genesis at its declared address (an initial deploy would put it
 # at chain-keypair.json's address instead, and a closed program can never be redeployed).
 PROGRAM_ID=$(python3 -c "import json;print(json.load(open('chain/target/idl/chain.json'))['address'])")
+# The village's own key is where genesis puts its SOL (--mint), so there is no airdrop to wait for.
+WALLET=$(solana-keygen pubkey ~/.config/solana/id.json)
 # VALIDATOR_VERBOSE=1 prints the validator's own log instead of running quiet: for a host where it won't start
-solana-test-validator --reset $([ -n "${VALIDATOR_VERBOSE:-}" ] && echo --log || echo --quiet) --limit-ledger-size 10000 \
+solana-test-validator --reset $([ -n "${VALIDATOR_VERBOSE:-}" ] && echo --log || echo --quiet) --limit-ledger-size 10000 --mint "$WALLET" \
   --bpf-program "$PROGRAM_ID" "${PROGRAM_SO:-chain/target/deploy/chain.so}" \
   --ledger "$LEDGER_DIR" --rpc-port "$RPC_PORT" --bind-address 127.0.0.1 \
   ${TICKS_PER_SLOT:+--ticks-per-slot "$TICKS_PER_SLOT"} \
-  $([ "$RPC_PORT" = 8899 ] || echo "--faucet-port 9901 --gossip-port 9950 --dynamic-port-range 9910-9940") &
+  $([ "$RPC_PORT" = 8899 ] || echo "--faucet-port $((RPC_PORT + 902)) --gossip-port $((RPC_PORT + 951)) --dynamic-port-range $((RPC_PORT + 911))-$((RPC_PORT + 941))") &
 VALIDATOR_PID=$!
-for _ in $(seq 60); do solana cluster-version --url "$RPC" >/dev/null 2>&1 && break; sleep 1; done
-solana airdrop 100 --url "$RPC" --keypair ~/.config/solana/id.json >/dev/null
+for _ in $(seq 600); do solana cluster-version --url "$RPC" >/dev/null 2>&1 && break; sleep 0.1; done
 echo "validator on $RPC, program $PROGRAM_ID loaded. Ctrl-C to stop (deletes the ledger)."
 echo "free disk: $(df -h / | tail -1 | awk '{print $4}')"
 wait "$VALIDATOR_PID"

@@ -23,6 +23,7 @@ import { subscribe, subscribeEvents } from '../store.js';
 // hundred answers still read as a hundred individuals rather than one lump. Nobody is held
 // back further than this behind their own event, and a settling round releases the queue.
 const MAX_STAGGER_MS = 1500;
+const SHARE = 0.25;              // nor longer than this share of a round: in very short ones nobody waits at all
 const MIN_GAP_MS = 10;
 const MAX_GAP_MS = 180;
 
@@ -44,6 +45,7 @@ const done = new Set();        // agent ids whose act has gone out this round
 let timer = null;
 let nextFree = 0;              // the earliest free slot in the stagger queue (performance.now)
 let population = 30;
+let most = MAX_STAGGER_MS;     // what those come to at the village's present speed
 let settled = 0;               // the last round that settled; answers in flight are for settled + 1
 let started = false;
 
@@ -74,9 +76,10 @@ export const queued = id => pending.has(id);
 // and pass through untouched; a burst queues up behind itself a gap at a time.
 function slot() {
   const t = now();
-  const gap = Math.min(MAX_GAP_MS, Math.max(MIN_GAP_MS, MAX_STAGGER_MS / Math.max(1, population)));
+  if (most < 100) return t;
+  const gap = Math.min(MAX_GAP_MS, Math.max(MIN_GAP_MS, most / Math.max(1, population)));
   let at = Math.max(t, nextFree);
-  if (at > t + MAX_STAGGER_MS) at = t + MAX_STAGGER_MS;    // nobody lags further than this
+  if (at > t + most) at = t + most;    // nobody lags further than this
   nextFree = at + gap;
   return at;
 }
@@ -130,6 +133,7 @@ function handle(e) {
       release(Infinity);                 // never hold a villager past the barrier
       pending.clear(); done.clear(); nextFree = 0;
       settled = typeof e.round === 'number' ? e.round : settled + 1;
+      if (e.roundMs > 0) most = Math.min(MAX_STAGGER_MS, e.roundMs * SHARE);
       fan(roundSubs, e);
       return;
     case 'decision':

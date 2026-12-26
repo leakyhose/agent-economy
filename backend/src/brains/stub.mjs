@@ -32,22 +32,45 @@ const answerMs = () => (1350 + 1400 * Math.exp(0.52 * bell())) * (Math.random() 
 const secondMs = a => Math.random() < (a.debt || a.cold ? 0.4 : 0.25) ? 800 + 500 * Math.exp(0.75 * bell()) : 0;
 const slowness = a => Math.exp(0.17 * (a.traits.risk - 0.5));
 
-// Waiting. With nobody watching (STUB_PACE 0) nobody waits, but the village still acts in the order it
-// would have: the earlier of two equal orders is filled first, the bank lends to whoever asks first and
-// the round closes on the slowest, so answering in the order of the register is a different economy.
+// Waiting. Everybody waits on one clock, which runs as fast as the viewer has set it (STUB_PACE: 1 is a
+// model's own time, 0.1 ten times that) and can be changed in the middle of a round. However fast it goes
+// the village acts in the order it would have: the earlier of two equal orders is filled first, the bank
+// lends to whoever asks first and the round closes on the slowest, so answering in the order of the
+// register is a different economy. At 0, or with nobody watching, nobody waits at all.
 function waiter() {
-  let now = 0;
+  let now = 0, real = Date.now(), timer = null, soon = null;
   const due = [];
-  const next = () => {
-    const w = due.splice(due.reduce((k, x, i) => x.at < due[k].at ? i : k, 0), 1)[0];
-    now = w.at; w.go();
-    if (due.length) setImmediate(next);            // one at a time: the turn it lets go ends before the next begins
+  const first = () => Math.min(...due.map(w => w.at));
+  const clock = () => {                              // brings `now` up to this moment, though never past somebody's turn
+    const t = Date.now(), pace = CFG.STUB_PACE;
+    if (!pace || !due.length) { real = t; return; }
+    const gone = Math.max(0, Math.min((t - real) / pace, first() - now));
+    now += gone; real += gone * pace;
   };
-  return ms => new Promise(go => {
-    if (CFG.STUB_PACE) return setTimeout(go, ms * CFG.STUB_PACE);
-    if (!due.length) setImmediate(next);
-    due.push({ at: now + ms, go });
+  const next = () => {
+    soon = null;
+    if (!due.length) return;
+    const k = due.reduce((k, x, i) => x.at < due[k].at ? i : k, 0), w = due.splice(k, 1)[0];
+    const pace = CFG.STUB_PACE, before = now;
+    now = Math.max(now, w.at); real = pace ? Math.min(Date.now(), real + (now - before) * pace) : Date.now();
+    w.go();
+    if (due.length) arm();                           // one at a time: the turn it lets go ends before the next begins
+  };
+  const arm = () => {
+    clearTimeout(timer); timer = null;
+    if (soon || !due.length) return;
+    const left = (first() - now) * CFG.STUB_PACE - (Date.now() - real);
+    if (left >= 1) timer = setTimeout(next, left); else soon = setImmediate(next);
+  };
+  const wait = (ms, given = {}) => new Promise(go => {
+    clock();
+    const w = { at: now + ms, go };
+    given.cancel = () => { const k = due.indexOf(w); if (k >= 0) due.splice(k, 1); };
+    due.push(w); arm();
   });
+  /** The pace has changed: `set` changes it, once the time already gone has been counted at the old one. */
+  wait.repace = set => { clock(); set(); arm(); };
+  return wait;
 }
 // How people put a figure on an order, per kind: the share of lots of 7 and up in fives, of prices to one
 // decimal and in whole coins, and how often last round's price is simply named again.
@@ -74,6 +97,7 @@ export function stubBrain() {
   return {
     name: 'stub',
     stats: () => ({ calls: 0, cost: 0 }),
+    repace: wait.repace, wait, quick: say.quick,
     async decide(a, t) {
       const { round } = t.view();
       if (day.round !== round) day = { round, slow: Math.exp(0.11 * bell()) };
@@ -86,7 +110,7 @@ export function stubBrain() {
       // to it (`post`, below). Coins a bid will hold back are counted as gone from the moment it is decided.
       const orders = [], placed = new Set();       // one order a good: the first is the one it meant
       const promised = () => orders.reduce((c, o) => c + (o.side === 'buy' && o.good !== 'house' ? o.quantity * o.price : 0), 0);
-      const cash = () => t.view().availCash / 100 - promised();
+      const cash = () => t.availCash() / 100 - promised();
       const plan = {};                             // what the orders are for, so each can say so
       const order = (side, good, quantity, price) => {
         if (placed.has(good)) return false;

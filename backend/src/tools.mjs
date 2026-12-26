@@ -435,5 +435,5 @@ export function makeTools(W, a) {
   const close = () => { closed = true; };
   // Did the agent answer (a model reply, or any tool call)? A decision that errored out is not one.
   const answered = () => acted.answered || log.actions.length > 0;
-  return { defs: toolDefs(), exec, badCall, observe, view, acted, log, close, answered, signal: null };
+  return { defs: toolDefs(), exec, badCall, observe, view, availCash: () => W.availCash(a), acted, log, close, answered, signal: null };
 }

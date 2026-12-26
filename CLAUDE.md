@@ -77,6 +77,7 @@ both after touching either file, and judge on several seeds, since one run is no
 ```bash
 node backend/scripts/watch.mjs runs/<a> [runs/<b>] --show   # what a viewer would notice; works on model runs too
 node backend/scripts/signs.mjs [--only famine,cold]         # shock one dial, check which way things move (needs the validator)
+STUB_PACE=0.0001 node backend/scripts/signs.mjs --seeds 12345,7,42,99,5,2024   # the same, run ahead of the chain: minutes become seconds, and a busy machine cannot spoil it
 ```
 
 Change one thing per run: `PROVIDER`, `MODEL`, `REASONING_EFFORT` (none | low | medium | high)
@@ -86,15 +87,46 @@ index 0.53 vs 0.54), so differences much larger than that are real.
 
 ## Where things are
 
+- `backend/src/server.mjs` — the front door: serves `web/dist`, and gives each visitor (a cookie) a
+  village of their own by running `game.mjs` as a child process. The dials are process-wide, which
+  is why each village needs its own. With `RUN_ROUNDS` or `RUN_SECONDS` it runs one village headless.
+- `backend/src/game.mjs` — one village: its clock, `/state`, `/agent`, `/tunables`, `/events`.
+- `web/src/ui/` — the page (React), in two views switched in the header: Island (`/`), the 3D island with
+  almost nothing on it, and Economy (`/economy`), the numbers with a small live picture of the same island.
+  `App.jsx` lays both out, `Indicators.jsx`, `Band.jsx` and `Records.jsx` (figures, charts, tables) read
+  `measures.js`, `Panels.jsx` is one villager, place or market, `Menu.jsx` the start. `ui.css` holds the
+  tokens, `words.js` names and colours things,
+  `turns.js` turns a villager's log into sentences.
+- `web/src/island/` — the island, a custom element mounted once and moved between the views (`island3d.js`:
+  camera, labels, input; `inset` is the small picture). `land.js` is the ground and `layout.js` where
+  everything stands: each job has several sites, spread over the whole island. `scenery.js` draws them,
+  `outline.js` draws a line round a place (nothing is written on the scene but the name of what is pointed at or followed: the places are named in the bar under it, `Places.jsx`),
+  `crowd.js`, `trail.js` and `work.js` walk the villagers and give them something to do with their hands.
+  A villager is only ever shown doing the job they are really doing, and a counter holds what is for sale.
+- On screen: every good and job has one colour, the same on the island and in charts, where a plain
+  square of it is the key; no icons or emoji anywhere. Text stays in ink, and the accent marks only what can be pressed or is chosen. No headline sentences, no italics,
+  nothing under 14px (chart ticks 13px), no helper text that the layout can say instead.
 - `backend/src/tools.mjs` — the tools a villager can call and `describe()`, which builds `saw`.
 - `backend/src/brains/prompt.mjs` — the system prompt. Ground rule: give true information
   and real economics, never steer the result.
 - `backend/src/brains/providers.mjs` — model providers (`PROVIDER=stub | openai | deepinfra`,
   or any OpenAI-compatible endpoint via env); `chat.mjs` is the shared decision loop.
 - `backend/src/world.mjs` — the round: shifts, meals, spoilage, the market, the bank.
+- Speed: `POST /speed { at: 0 to 1 }` (scripted villages only, `game.mjs` `setSpeed`) shortens the wait before a
+  scripted villager answers, on one clock (`stub.mjs` `waiter`) that keeps the order they answer in, so the economy
+  is the same at any speed. At 1 there is no wait: a round takes 25 to 60 ms of CPU with 30 villagers. Under 0.7 s a
+  round the page gets the latest news ten times a second and `events.jsonl` leaves out `order`, `activity` and the like.
+- `backend/src/ahead.mjs` — why the chain does not set the pace. The village plays against a copy of the program's
+  arithmetic, and the same instructions follow to the chain in order, packed, at most 40 rounds behind. `turn` in
+  `lib.rs` opens each transaction: it runs in its numbered place or not at all, and counts loans in rounds, not slots.
+  Every 5 s and at the end the ledger and every purse are read back and compared with the copy. **A change to the
+  arithmetic in `lib.rs` must be made in `ahead.mjs` too**, or that comparison fails and says so. Headless runs
+  (`RUN_ROUNDS`) and public clusters still wait for each round's transactions; `STUB_PACE=0.0001` makes a headless run
+  go ahead as well. `AHEAD_DEBUG=1` prints what had to be sent again.
+- `MAX_ROUNDS` ends a hosted village; a scripted one gets ten times that (`SCRIPTED_ROUNDS`).
 - `backend/src/tunables.mjs` — the dashboard's dials.
 - `chain/programs/chain/src/lib.rs` — the Anchor program. Rebuild (`anchor build`) and
-  restart the validator after any change, or every settle fails.
+  restart the validator after any change, or every settle fails. Copy the build and its IDL to `chain/prebuilt` too (Dockerfile).
 
 ## Running
 

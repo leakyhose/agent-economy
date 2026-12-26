@@ -1,0 +1,44 @@
+/* One typeface on navy. Colour carries meaning: every good and every job has its own, the same on
+   the island and in the charts (words.js). The accent fills what can
+   be pressed or is chosen, and --mark is the same blue, light enough for a line or a small box. Nothing on screen is set below 14px, chart ticks (13px) apart. */
+:root {
+  --bg: #060a17; --deep: #03060f; --raised: #101930; --line: #17213a; --line-strong: #2c395a; --control: #5d6c93;
+  --ink: #d5dae6; --ink-2: #8d99b3; --plot: #93a9d4; --bad: #dc9767;
+  --accent: #24407a; --accent-ink: #e4e9f4; --mark: #6b8cc6;
+  --r: 2px; --head: 56px; --pad: 20px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body, #root { height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 400 15px/1.5 "Inter Variable", system-ui, sans-serif; font-synthesis: none; -webkit-font-smoothing: antialiased; overflow: hidden; }
+button, input, output { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
+ul, ol { list-style: none; padding: 0; }
+h1, h2, h3, h4, b, th { font-weight: 500; }
+i { font-style: normal; }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; border-radius: var(--r); }
+fieldset { border: 0; padding: 0; min-width: 0; }
+table { border-collapse: collapse; }
+code { font: inherit; font-variant-numeric: tabular-nums; }
+
+.btn { height: 38px; padding: 0 16px; border-radius: var(--r); border: 1px solid var(--control); font-size: 15px; font-weight: 500; text-align: center; white-space: nowrap; transition: background .12s; }
+.btn:hover:not(:disabled) { background: var(--raised); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.big, .btn.primary { height: 42px; padding: 0 20px; }
+.btn.primary { background: var(--accent); border-color: color-mix(in srgb, var(--accent) 80%, var(--mark)); color: var(--accent-ink); }
+.btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 84%, var(--mark)); }
+.link { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; font-weight: 500; }
+.link:hover { text-decoration-color: currentColor; }
+
+/* ---- controls -------------------------------------------------------------------- */
+.toggle { flex: none; display: block; width: 34px; height: 18px; border-radius: var(--r); background: var(--line-strong); position: relative; transition: background .15s; }
+.toggle::after { content: ""; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 1px; background: var(--ink); transition: transform .15s; }
+[aria-checked=true] > .toggle { background: var(--mark); }
+[aria-checked=true] > .toggle::after { transform: translateX(16px); background: var(--bg); }
+input[type=range] { appearance: none; width: 100%; height: 24px; background: none; cursor: pointer; margin: 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, var(--mark) calc(var(--at) * 100%), var(--line-strong) 0); }
+input[type=range]::-moz-range-track { height: 2px; background: linear-gradient(90deg, var(--mark) calc(var(--at) * 100%), var(--line-strong) 0); }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 6px; height: 16px; margin-top: -7px; border-radius: 1px; background: var(--ink); }
+input[type=range]::-moz-range-thumb { width: 6px; height: 16px; border: 0; border-radius: 1px; background: var(--ink); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { *, ::after { animation: none !important; transition: none !important; } }

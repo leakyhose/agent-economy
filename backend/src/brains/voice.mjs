@@ -26,12 +26,19 @@ const shape = s => s.toLowerCase().replace(/[\d.,]+/g, '#');
 
 export function voice() {
   const dice = new Map(), said = new Map(), own = new Map();      // own: how each villager began and ended its last dozen lines
-  let who = null, clock = 0;
+  let who = null, clock = 0, tries = 24;
   const rnd = () => { const d = (Math.imul(dice.get(who) ?? CFG.SEED * 31 + who * 7907 + 17, 1103515245) + 12345) & 0x7fffffff; dice.set(who, d); return d / 0x7fffffff; };
   const draw = xs => { xs = xs.filter(Boolean); let r = rnd() * xs.reduce((t, x) => t + x[0], 0); return (xs.find(x => (r -= x[0]) <= 0) ?? xs[0])[1]; };
+  // {this|that*2}, split into its choices once and kept: a fast village asks for the same few thousands of times
+  const choices = new Map();
+  const oneOf = xs => {
+    let c = choices.get(xs);
+    if (!c) { if (choices.size > 5000) choices.clear(); choices.set(xs, c = xs.split('|').map(x => { const [t, w] = x.split('*'); return [+(w ?? 1), t]; })); }
+    return draw(c);
+  };
   function expand(s, lists) {
     for (let k = 0; k < 9 && s.includes('@'); k++) s = s.replace(/@([A-Z])/g, (_, x) => draw(lists[x]));
-    while (s.includes('{')) s = s.replace(/\{([^{}]*)\}/g, (_, xs) => draw(xs.split('|').map(x => { const [t, w] = x.split('*'); return [+(w ?? 1), t]; })));
+    while (s.includes('{')) s = s.replace(/\{([^{}]*)\}/g, (_, xs) => oneOf(xs));
     s = s.replace(/\s+/g, ' ').replace(/ ([,;.])/g, '$1').trim();
     return s[0].toUpperCase() + s.slice(1) + '.';
   }
@@ -41,7 +48,7 @@ export function voice() {
     let best = null;
     const mine = own.get(who) ?? own.set(who, []).get(who), ends = t => { const w = shape(t).split(' '); return [w.slice(0, 5).join(' '), w.slice(-4).join(' ')]; };
     lo += rnd() * 5;                                                                            // most lines are nearer 14 words than 9
-    for (let k = 0; k < 24; k++) {
+    for (let k = 0; k < tries; k++) {
       const text = expand(draw(lists.L), lists), n = text.split(' ').length, words = (text.toLowerCase().match(/[a-z]{4,}/g) ?? []).map(w => w.replace(/(ing|s)$/, ''));
       const echo = words.length - new Set(words).size, used = said.get(shape(text));
       const cost = (used ? 5 - Math.min(1, (clock - used) / 2000) : 0) + (n < lo || n > hi ? 2 : 0) + echo + (ends(text).some(e => mine.includes(e)) ? 2 : 0);
@@ -188,6 +195,8 @@ export function voice() {
   };
 
   return {
+    // at a gallop it takes less care over its words: nobody can read that fast
+    quick: on => { tries = on ? 3 : 24; },
     chance: (a, p) => { who = a.id; return rnd() < p; },
     // eat: helpings from now on; why: 'heap' | 'worth' (more) · 'broke' | 'thin' | 'dear' (less) · 'same' (as before)
     table: (a, { v, p, usual, from, eat, why, cash, goal }) => {

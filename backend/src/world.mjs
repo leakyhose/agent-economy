@@ -456,19 +456,30 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
   // Interest accrues per slot on the principal (rateBps per ratePeriodSlots): the mirror
   // holds the debt as last accrued on-chain, and debtNow() adds what has accrued since,
   // at the chain's slot estimated from the last read.
-  W.nowSlot = () => W.slot + Math.max(0, Math.floor((Date.now() - W.slotAt) / CFG.SLOT_MS));
+  // A village that runs ahead of its chain (ahead.mjs) has a ledger that counts loans in rounds: there one
+  // `slot` is one round, wherever slots are spoken of here.
+  const byRounds = !!chain.ahead;
+  if (byRounds) W.slotsPerRound = 1;
+  W.nowSlot = () => W.slot + (byRounds ? 0 : Math.max(0, Math.floor((Date.now() - W.slotAt) / CFG.SLOT_MS)));
   W.debtNow = (a, slot = W.nowSlot()) => accruedDebt(a, W.bank.terms, slot);
   W.slotsPerMin = () => Math.round(60_000 / CFG.SLOT_MS);
   // Kept for the dashboard: what the ledger's terms work out to per minute of real time.
   // It is no longer the dial anyone sets — the rate is per ROUND now (CFG.BANK.RATE_PER_ROUND).
-  W.ratePerMin = () => W.bank.terms.rateBps / 10_000 * W.slotsPerMin() / W.bank.terms.ratePeriodSlots;
+  W.ratePerMin = () => byRounds ? W.ratePerRound() * 60_000 / W.roundMs : W.bank.terms.rateBps / 10_000 * W.slotsPerMin() / W.bank.terms.ratePeriodSlots;
   // What a loan costs to hold for one round: the rate the ledger was created with, scaled by
   // how long a round is really taking against the round the terms were written for
   // (CFG.ROUND_MS_EXPECTED). The chain can only count slots, so this is measured, not assumed
   // — and it is what the villagers are shown, so the number they act on is the number charged.
   W.ratePerRound = () => W.bank.terms.rateBps / 10_000 * W.slotsPerRound / W.bank.terms.ratePeriodSlots;
   W.termRounds = () => CFG.BANK.TERM_ROUNDS;
-  W.termSlots = rounds => Math.min(65_535, Math.max(1, Math.floor(rounds * W.slotsPerRound * CFG.BANK.TERM_SLACK)));
+  // Where the viewer can hurry the village (game.mjs setSpeed) a round may soon be two slots long, and a
+  // deadline set for a slow one would come rounds after the promised day. There every loan's deadline on the
+  // chain is set for the quickest rounds. It is only the earliest the bank may collect: it still waits for
+  // the round it promised. What an early one rules out is adding to a loan, which scripted villagers never do.
+  W.hurried = false;
+  W.termSlots = rounds => byRounds ? Math.max(1, rounds - 1) : Math.min(65_535, Math.max(1, Math.floor(rounds * (W.hurried ? Math.min(2, W.slotsPerRound) : W.slotsPerRound) * CFG.BANK.TERM_SLACK)));
+  /** Rounds will take `ms` from now on: what a loan costs a round is reckoned by that at once. */
+  W.expectRounds = ms => { W.roundMs = ms; if (!byRounds) W.slotsPerRound = ms / CFG.SLOT_MS; };
   // The mirror moves at once (so an agent can spend a loan in the same breath), and is
   // replaced by what the chain actually did when the round settles.
   const applyLoan = (a, op) => {
@@ -500,7 +511,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
   W.bankRoom = () => Math.max(0, W.bank.lendingCap - W.bankCommitted());
   // new coins the bank would lend on top of what's owed: the collateral limit, and the bank's
   // capital. The debt is taken as it will be when the request lands: after the decisions, at settlement.
-  const SOON = () => Math.ceil((CFG.DECIDE_TIMEOUT_MS + 2000) / CFG.SLOT_MS);
+  const SOON = () => byRounds ? 1 : Math.ceil((CFG.DECIDE_TIMEOUT_MS + 2000) / CFG.SLOT_MS);
   // The loan-to-value in force. The ledger's own `ltvBps` is the hard ceiling, fixed for the
   // life of the run and enforced by the program; the bank's policy today (CFG.BANK) may be
   // tighter, and the control panel moves it mid-run. Tightening is off-chain, the limit is not.
@@ -723,6 +734,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
 
   async function round(decide) {
     const t0 = Date.now();
+    chain.turn?.(W.round + 1);
     // Where a round's wall-clock actually goes, phase by phase (ms). Logged with the round
     // and shown in /state, so a slow round can be read off instead of guessed at.
     // `sim` is the shifts, meals, fires and rot that ran just before this; `emitPrev` is what
@@ -762,24 +774,43 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
     const sent = GOODS.map(() => ({ bids: [], asks: [], ok: false, last: 0 }));
     const spoiled = W.spoiled; W.spoiled = none();
 
+    // On a validator of our own a round is sent in one breath: the goods, the auctions and then the coins
+    // go out one just behind the other, without waiting to hear about each, and are all asked after at the
+    // end (chain.mjs `go`). What each builds on is known beforehand: the ledger as last read, plus what was
+    // sent. With loans to make or collect it is not, for those are the program's to decide, so then they
+    // are waited for and the ledger read first. Whatever arrives out of turn is refused and sent again.
+    const dueNow = agents.some(a => W.ledger?.slots[a.id].debt && a.dueRound && W.round + 1 >= a.dueRound);
+    const known = chain.local && W.ledger && !ops.length && !dueNow;
+    let goods = null, mid = null, dividendSent = null, resent = 0;      // the goods and the dividend on their way
+    const netted = new Map();
+    const goodsIn = async () => {
+      if (!goods) return;
+      const sent = goods; goods = null;
+      try {
+        const parts = await sent;
+        parts.forEach((sig, i) => tx(`goods · ${netted.size} change${netted.size > 1 ? 's' : ''}${parts.length > 1 ? ` (${i + 1}/${parts.length})` : ''}`, sig, { kind: 'settle' }));
+        settled = none(); for (const d of batch) settled[d.good] += d.delta;
+      } catch (e) {
+        emit('error', { message: `settle: ${e.message}` });
+        if (known) base = W.ledger.slots.map(x => ({ cash: x.cash, goods: [...x.goods] }));     // they never moved
+      }
+    };
+
     try {
       // Should never fail: the mirror never shows more than the chain holds. If it does,
       // this round's goods changes are lost, but loans, the keeper and the auction go on.
       if (batch.length) {
-        try {
-          // One net line per agent and good. The chain applies signed deltas, so a catch and
-          // the rot that follows it are the same line: fewer lines, fewer transactions, and
-          // the same balances at the end. It can only make the "no balance goes negative"
-          // check easier to pass, never harder — and it leaves the order the chunks land in
-          // with nothing to decide, which is what lets chain.settle send them together.
-          const net = new Map();
-          for (const d of batch) { const k = d.agent * GOODS.length + d.good; net.set(k, (net.get(k) ?? 0) + d.delta); }
-          const lines = [];
-          for (const [k, delta] of net) if (delta) lines.push({ agent: Math.floor(k / GOODS.length), good: k % GOODS.length, delta });
-          const parts = await chain.settle(lines);
-          parts.forEach((sig, i) => tx(`goods · ${lines.length} change${lines.length > 1 ? 's' : ''}${parts.length > 1 ? ` (${i + 1}/${parts.length})` : ''}`, sig, { kind: 'settle' }));
-          settled = none(); for (const d of batch) settled[d.good] += d.delta;
-        } catch (e) { emit('error', { message: `settle: ${e.message}` }); }
+        // One net line per agent and good. The chain applies signed deltas, so a catch and
+        // the rot that follows it are the same line: fewer lines, fewer transactions, and
+        // the same balances at the end. It can only make the "no balance goes negative"
+        // check easier to pass, never harder — and it leaves the order the chunks land in
+        // with nothing to decide, which is what lets chain.settle send them together.
+        for (const d of batch) { const k = d.agent * GOODS.length + d.good; netted.set(k, (netted.get(k) ?? 0) + d.delta); }
+        for (const [k, delta] of netted) if (!delta) netted.delete(k);
+        goods = chain.settle([...netted].map(([k, delta]) => ({ agent: Math.floor(k / GOODS.length), good: k % GOODS.length, delta })));
+        // A pledge was set aside before anybody worked, so loans and goods may land in either order,
+        // and at home they go together.
+        if (known) await goods.sent; else if (!chain.local) await goodsIn();
       }
       mark('settle');
 
@@ -805,6 +836,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
           remember(a, `The bank refused your ${op.kind}: ${why.slice(0, 120)}`);
         }
       } }));
+      if (!known) await goodsIn();
       mark('loans');
 
       // The bank calls `collect` on every loan past its due slot. The chain decides what
@@ -812,12 +844,18 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
       // otherwise it's a foreclosure. `collect` still permits margin calls on-chain, but the
       // bank never cites one: a falling price is not a reason to seize a villager's goods
       // (see CFG.BANK.MARGIN).
-      let mid = await chain.fetch();
-      W.slot = mid.slot; W.slotAt = Date.now();
+      if (known) {
+        mid = { ...W.ledger, slots: W.ledger.slots.map(s => ({ ...s, goods: [...s.goods] })) };
+        for (const [k, delta] of netted) mid.slots[Math.floor(k / GOODS.length)].goods[k % GOODS.length] += delta;
+        await chain.inOrder();
+      } else {
+        mid = await chain.fetch();
+        W.slot = mid.slot; W.slotAt = Date.now();
+      }
       mark('read');
       // An overdue loan is collected at the round it was promised for, not before: its
       // on-chain deadline was set a little early (TERM_SLACK) so that it has passed by then.
-      await Promise.all(agents.map(async a => {
+      if (!known) await Promise.all(agents.map(async a => {
         const s = mid.slots[a.id], reason = collectable(s, mid, mid.slot);
         if (reason !== 'overdue' || (a.dueRound && W.round + 1 < a.dueRound)) return;
         try {
@@ -881,20 +919,25 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
       // is only sent when the books just read say there is at least a cent each to pay. After
       // the keeper, whose collections are read off `mid` above; before the auctions, so the
       // coins can be bid with this round. What was paid is read back off the chain, not assumed.
-      if (dividendPerAgent(mid) > 0) {
-        try {
-          const paidBefore = mid.books.dividendsPaid;
-          const sig = await chain.payDividend();
-          mid = await chain.fetch();
-          dividend = Math.floor((mid.books.dividendsPaid - paidBefore) / Math.max(1, mid.numAgents));
-          if (dividend > 0) {
-            tx(`the bank pays a dividend · ${cents(dividend)} to each villager`, sig, { kind: 'dividend', amount: dividend });
-            for (const a of agents) {
-              unsettledPurses.add(a.id);                 // the coins themselves move in settle_cash below
-              if (dividend >= 50) remember(a, `The bank paid a dividend of ${cents(dividend)} coins to every villager.`);
-            }
-          }
-        } catch (e) { dividend = 0; emit('error', { message: `dividend: ${e.message}` }); }
+      const share = dividendPerAgent(mid), paidBefore = mid.books.dividendsPaid;
+      const dividendIn = (L, sig) => {
+        dividend = Math.floor((L.books.dividendsPaid - paidBefore) / Math.max(1, L.numAgents));
+        if (dividend <= 0) return;
+        tx(`the bank pays a dividend · ${cents(dividend)} to each villager`, sig, { kind: 'dividend', amount: dividend });
+        for (const a of agents) {
+          unsettledPurses.add(a.id);                 // the coins themselves move in settle_cash below
+          if (dividend >= 50) remember(a, `The bank paid a dividend of ${cents(dividend)} coins to every villager.`);
+        }
+      };
+      if (share > 0) {
+        const paying = chain.payDividend();
+        dividendSent = paying.then(sig => L => dividendIn(L, sig), e => () => emit('error', { message: `dividend: ${e.message}` }));
+        if (chain.local) {
+          // out of the books just read, so what it comes to is known and can be bid with
+          await paying.sent;
+          for (const s of mid.slots) s.cash += share;
+          await chain.inOrder();
+        } else { const told = await dividendSent; dividendSent = null; mid = await chain.fetch(); told(mid); }
         mark('dividend');
       }
       const txs = [];
@@ -908,9 +951,17 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
       // "insufficient funds" (0x1) and take the villagers' market down with it. If that
       // happens, send the same book again without the bank's ask: the village still trades,
       // and the bank simply keeps the goods and marks them down again next round.
+      const flight = [];                               // the auctions on their way
       const clearGood = async (g, bids, asks) => {
+        const first = chain.clear(g, bids, asks);
+        flight.push(first);
         try {
-          const sig = await chain.clear(g, bids, asks);
+          // At home it may have overtaken the goods it sells. Once everything else is in, it goes again.
+          const sig = await first.catch(async e => {
+            if (!chain.local) throw e;
+            await goodsIn(); await dividendSent; await Promise.allSettled(flight); resent++;
+            return chain.clear(g, bids, asks);
+          });
           sent[g].ok = true;
           return { sig, g };
         } catch (e) {
@@ -938,7 +989,8 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
         }
         let bids = book[g].filter(o => o.side === 'buy').sort((x, y) => y.limit - x.limit || x.seq - y.seq);
         // one atomic transaction per good: trim to what fits first, so trimmed orders hold no cash or goods
-        while (bids.length + asks.length > chain.MAX_ORDERS_PER_TX) (bids.length > asks.length ? bids : asks).pop();
+        const most = bank ? chain.MAX_ORDERS_BANK_TX : chain.MAX_ORDERS_PER_TX;      // the bank's sale brings three more accounts with it
+        while (bids.length + asks.length > most) (bids.length > asks.length ? bids : asks).pop();
         // then check against on-chain balances, so the auction can never revert
         const take = (o, q, limit = o.limit) => ({ agent: o.agent, qty: q, limit, seq: o.seq, src: o });
         asks = asks.map(o => take(o, o.agent === BANK ? o.qty : Math.min(o.qty, goodsLeft[o.agent][g])))
@@ -958,18 +1010,39 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
       }
       // Cash and goods were split between goods above, so the auctions can't conflict: send
       // them together instead of waiting on each confirmation in turn.
+      // At home the coins follow at once. What everybody will have is worked out as the program does it;
+      // the purses are then read, and any that is not right is settled again below.
+      let coinsSent = [];
+      if (chain.local && mid.purses) {
+        const will = mid.slots.map(s => s.cash);
+        for (const S of sent) if (S.bids.length && S.asks.length) {
+          const r = W.replayClear(S.bids, S.asks, S.last);
+          S.bids.forEach((o, k) => { will[o.agent] -= r.bidFills[k] * r.price; });
+          S.asks.forEach((o, k) => { if (o.agent !== BANK) will[o.agent] += r.askFills[k] * r.price; });
+        }
+        const owed = a => will[a] - mid.purses[a], paid = agents.map(a => a.id).filter(owed);
+        if (paid.length) {
+          await Promise.all(flight.map(p => p.sent)); await chain.inOrder();
+          coinsSent = (await chain.payPurses(paid, owed)).map(p => p.then(sig => () => tx(`coins move · ${paid.length} purses`, sig, { kind: 'purses' }), () => () => { resent++; }));
+        }
+      }
+      await goodsIn();
       for (const r of await Promise.allSettled(txs)) {
         if (r.status === 'fulfilled') {
           if (r.value?.sig) tx(`${GOODS[r.value.g]} auction`, r.value.sig, { kind: 'auction', good: r.value.g });
         } else emit('error', { message: r.reason?.message ?? String(r.reason) });
       }
       mark('auctions');
+      for (const told of await Promise.all(coinsSent)) told();
+      mark('purses');
     } catch (e) {
       emit('error', { message: e.message });
     }
+    await goodsIn();
 
     // the chain is the truth — replace the mirror
     const L = await chain.fetch();
+    (await dividendSent)?.(L);
     mark('read');
     // Now move the coins themselves. Cash changed on-chain above; these are the SPL
     // transfers that make an agent's purse hold what the books say they have — buyers
@@ -988,10 +1061,13 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
     // already matches moves nothing, so this costs at most one more agent in a chunk.
     for (const o of ops) unsettledPurses.add(o.agent);
     for (const f of overdueLoans) unsettledPurses.add(f.agent);
+    // read off the purses themselves, where they were read
+    if (L.purses) { unsettledPurses.clear(); for (const a of agents) if (L.purses[a.id] !== L.slots[a.id].cash) unsettledPurses.add(a.id); }
     // what the SETTLERS mint itself says exists. The program checks this against the
     // books inside every instruction that can move it, so this is a read, not a guard —
     // and moving coins between purses can't change it, so it is read alongside them.
-    const supplyRead = chain.settlersSupply();
+    const supplyRead = L.settlers ?? chain.settlersSupply();
+    W.ledger = L;
     if (unsettledPurses.size) {
       try {
         const paid = [...unsettledPurses];
@@ -1000,7 +1076,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
         // what the chain says happened, and it is what the dashboard shows. One read per
         // transaction, all at once — they don't depend on each other.
         const moveLists = await Promise.all(sigs2.map(sig =>
-          chain.transfersIn(sig).catch(() => [])));   // the label survives without them
+          chain.local ? [] : chain.transfersIn(sig).catch(() => [])));   // the label survives without them
         sigs2.forEach((sig, i) => {
           const moves = moveLists[i];
           const name = i2 => i2 === 'the bank' ? 'the bank' : (agents[i2]?.name ?? `agent ${i2}`);
@@ -1012,7 +1088,9 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
         });
         unsettledPurses.clear();
         purseCash = L.slots.map(s => s.cash);
+        if (L.purses) L.purses = [...purseCash];
       } catch (e) {
+        W.ledger = null;                             // so the next round reads them again before it sends anything
         // The books are still right and the purses catch up next round: say so, don't stop.
         // purseCash is left as it was, so next round asks for everyone who still differs —
         // settle_cash on a purse that already matches moves nothing.
@@ -1169,7 +1247,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
     W.lastRound = { round: W.round, ms: Date.now() - t0, txs: sigs.length, sigs, decide, phases: phase };
     const sum = f => L.slots.reduce((s, x) => s + f(x), 0);
     emit('round', { round: W.round, prices: L.lastPrice, volumes: fills, txs: sigs.length, ms: Date.now() - t0, sigs,
-                    phases: phase,
+                    phases: phase, resent,
                     book: bookStats, ladder, orders: orderLog, live, noBankPrice, decide,
                     roundMs: dMs, slotsPerRound: dSlots, trades, spoiled, foreclosures: overdueLoans.filter(f => f.kind === 'foreclosed'),
                     collected: overdueLoans.filter(f => f.kind === 'collected'), made, metrics: m,

@@ -178,9 +178,9 @@ pub mod chain {
         term_slots: u64,
         collateral: [u32; N_GOODS],
     ) -> Result<()> {
-        let now = Clock::get()?.slot;
         let ledger_key = ctx.accounts.ledger.key();
         let mut l = ctx.accounts.load_checked()?;
+        let now = now(&l)?;
         let m0 = money(&l);
         require!((agent as u32) < l.num_agents, EconErr::BadAgent);
         require!(amount > 0, EconErr::BadAmount);
@@ -232,9 +232,9 @@ pub mod chain {
     /// never income), and the whole remainder is counted in `forgiven`. Paid off, the
     /// collateral unlocks. With less than a coin owing, a repay of 0 closes the loan too.
     pub fn repay<'i>(ctx: Context<'i, WriteMint<'i>>, agent: u16, amount: u64) -> Result<()> {
-        let now = Clock::get()?.slot;
         let ledger_key = ctx.accounts.ledger.key();
         let mut l = ctx.accounts.load_checked()?;
+        let now = now(&l)?;
         let m0 = money(&l);
         require!((agent as u32) < l.num_agents, EconErr::BadAgent);
         require!(l.slots[agent as usize].debt > 0, EconErr::NoLoan);
@@ -299,9 +299,9 @@ pub mod chain {
     ///     seized goods go on the bank's books at their fire-sale value (`bank_book`,
     ///     `seized_value`). Selling them at that value later is neither profit nor loss.
     pub fn collect<'i>(ctx: Context<'i, WriteMint<'i>>, agent: u16) -> Result<()> {
-        let now = Clock::get()?.slot;
         let ledger_key = ctx.accounts.ledger.key();
         let mut l = ctx.accounts.load_checked()?;
+        let now = now(&l)?;
         let m0 = money(&l);
         require!((agent as u32) < l.num_agents, EconErr::BadAgent);
         require!(l.slots[agent as usize].debt > 0, EconErr::NoLoan);
@@ -559,6 +559,26 @@ pub mod chain {
         Ok(())
     }
 
+    /// Take a place in line, and say what round it is.
+    ///
+    /// A village that lives faster than blocks are made sends its transactions one behind the
+    /// other without waiting, and a validator may run them in any order. Each opens with a
+    /// `turn`: it fails unless `seq` is the next number due, so nothing after it in the
+    /// transaction happens out of order either.
+    ///
+    /// `round` becomes the ledger's clock. From the first `turn` on, loans and interest are
+    /// counted in the village's rounds and not in slots (`now`), so a loan costs the same and
+    /// comes due on the same day however fast the days go by. The clock never runs backwards,
+    /// and can only be taken up while nobody owes anything.
+    pub fn turn(ctx: Context<Write>, seq: u16, round: u16) -> Result<()> {
+        let mut l = ctx.accounts.load_checked()?;
+        require!(seq == l.next_seq, EconErr::OutOfTurn);
+        require!(round > 0 && round >= l.clock && (l.clock > 0 || l.debt_total == 0), EconErr::BadClock);
+        l.next_seq = seq.wrapping_add(1);
+        l.clock = round;
+        Ok(())
+    }
+
     pub fn settle(ctx: Context<Write>, deltas: Vec<Delta>) -> Result<()> {
         let mut l = ctx.accounts.load_checked()?;
         let n = l.num_agents;
@@ -700,6 +720,12 @@ pub mod chain {
         }
         Ok(())
     }
+}
+
+/// The time loans are counted in: the ledger's own rounds once it has a clock (`turn`),
+/// and the chain's slots until then. Every `slot` in the bank's rules is one of these.
+fn now(l: &Ledger) -> Result<u64> {
+    if l.clock > 0 { Ok(l.clock as u64) } else { Ok(Clock::get()?.slot) }
 }
 
 /// Charge interest for the time held since the loan was last touched: simple interest
@@ -1082,7 +1108,8 @@ pub struct Ledger {
     pub kappa_bps: u16,               // 278  capital ratio: lend at most equity × 10_000 / kappa
     pub margin_bps: u16,              // 280  margin call when debt > this share of collateral value
     pub max_term_units: u16,          // 282
-    pub _pad: [u16; 2],               // 284
+    pub clock: u16,                   // 284  the round it is, by `turn`; 0 = loans are counted in slots
+    pub next_seq: u16,                // 286  the `turn` due next (wraps)
     pub bank: AgentSlot,              // 288  cash = the bank's cash; goods = seized collateral for sale
     pub slots: [AgentSlot; MAX_AGENTS], // 360
 }
@@ -1352,4 +1379,8 @@ pub enum EconErr {
     BadPurse,
     #[msg("a purse no longer holds what the village's books say that agent has")]
     CashMismatch,
+    #[msg("not this transaction's turn")]
+    OutOfTurn,
+    #[msg("the ledger's clock only runs forwards, and is taken up before anybody borrows")]
+    BadClock,
 }

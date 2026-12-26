@@ -1,5 +1,6 @@
-# The hosted site: one container that serves the island and the dashboard, runs the village,
-# and starts a Solana validator of its own for each run (server.mjs, MANAGED_VALIDATOR).
+# The hosted site: one container that serves the page, runs a village for each visitor who
+# starts one, and keeps one Solana validator that they all settle on, stopped when nobody is
+# playing (server.mjs, MANAGED_VALIDATOR). MAX_GAMES caps how many villages run at once.
 #   docker build -t settlers . && docker run -p 8787:8787 settlers
 # On ARM, Anza ships no Linux build, so the validator is compiled from source (about an hour).
 # --build-arg AGAVE_ARM64=<image with /out/solana*> skips that.
@@ -56,6 +57,6 @@ RUN npm --prefix web run build \
 
 # No API key lives here: a visitor pastes one for their own run, or plays the free scripted
 # village. 400ms slots keep the validator to a fraction of a core; a run stops itself.
-ENV HOSTED=1 MANAGED_VALIDATOR=1 MAX_ROUNDS=100 KEEP_RUNS=3 OPEN_BROWSER=0 AGENTS=30 PROVIDER=stub TICKS_PER_SLOT=64 NODE_ENV=production
+ENV HOSTED=1 MANAGED_VALIDATOR=1 MAX_ROUNDS=100 KEEP_RUNS=3 MAX_GAMES=8 OPEN_BROWSER=0 AGENTS=30 PROVIDER=stub TICKS_PER_SLOT=64 NODE_ENV=production
 EXPOSE 8787
 CMD ["node", "backend/src/server.mjs"]
