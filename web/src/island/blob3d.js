@@ -14,9 +14,9 @@ function build(w, h, dpr) {
   renderer.setClearColor(0x000000, 0);
   const scene = new THREE.Scene();
   // the island's light, near enough: sky and ground, a little fill, the sun from the upper left
-  scene.add(new THREE.HemisphereLight(0xe8f8ff, 0x6a6f66, 1.25));
-  scene.add(new THREE.AmbientLight(0xffffff, 0.3));
-  const sun = new THREE.DirectionalLight(0xfff3da, 1.7);
+  scene.add(new THREE.HemisphereLight(0xe8f8ff, 0x6a6f66, 1.8));
+  scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+  const sun = new THREE.DirectionalLight(0xfff3da, 2.4);
   sun.position.set(-2.2, 3.4, 3);
   scene.add(sun);
   // a long lens from slightly above eye level: the whole figure, hat and all, feet on the bottom edge

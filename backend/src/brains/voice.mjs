@@ -22,36 +22,105 @@ const SUBJECT = {
   craft_net: '{Net-making*5|Crafting nets*5|Crafting a net|Net crafting*2|A net*7}', build_house: '{Building*3|Building houses*2|House building}',
 };
 const MAKES = { craft_net: '{my next net|the next net}', smoke_fish: '{smoking|the next batch of fish}', build_house: '{building|the next house}' };
-const shape = s => s.toLowerCase().replace(/[\d.,]+/g, '#');
+const shape = low => low.replace(/[\d.,]+/g, '#');                 // a line in small letters with its figures taken out
 
 export function voice() {
   const dice = new Map(), said = new Map(), own = new Map();      // own: how each villager began and ended its last dozen lines
-  let who = null, clock = 0;
-  const rnd = () => { const d = (Math.imul(dice.get(who) ?? CFG.SEED * 31 + who * 7907 + 17, 1103515245) + 12345) & 0x7fffffff; dice.set(who, d); return d / 0x7fffffff; };
-  const draw = xs => { xs = xs.filter(Boolean); let r = rnd() * xs.reduce((t, x) => t + x[0], 0); return (xs.find(x => (r -= x[0]) <= 0) ?? xs[0])[1]; };
+  let who = null, seed = 0, clock = 0, tries = 24;
+  const speaker = id => { if (id === who) return; if (who !== null) dice.set(who, seed); who = id; seed = dice.get(id) ?? CFG.SEED * 31 + id * 7907 + 17; };
+  const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
+  // One of a weighted list; what is not true now is not in the running. A list that takes writing is a function,
+  // called if anything draws from it.
+  const draw = xs => {
+    if (typeof xs === 'function') xs = xs();
+    let sum = 0, first = null;
+    for (const x of xs) if (x) { sum += x[0]; first ??= x; }
+    let r = rnd() * sum;
+    for (const x of xs) if (x && (r -= x[0]) <= 0) return x[1];
+    return first[1];
+  };
+  // A line is read once into its parts, and kept: a fast village asks for the same few thousands of times.
+  // A part is plain words, a list to draw from ({ from: 'S' }) or a choice, [weight, parts] each.
+  const read = new Map();
+  function parts(s) {
+    let c = read.get(s);
+    if (c) return c;
+    let i = 0;
+    const until = inside => {                                  // reads on to the end, or inside braces to the end of this choice
+      const out = []; let words = '';
+      const flush = () => { if (words) out.push(words); words = ''; };
+      for (; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === '{') {
+          flush(); i++;
+          const choice = [];
+          for (;; i++) {
+            const text = until(true); let w = 1;
+            if (s[i] === '*') { const from = i + 1; while (i < s.length && s[i] !== '|' && s[i] !== '}') i++; w = +s.slice(from, i).split('*')[0]; }
+            choice.push([w, text]);
+            if (s[i] !== '|') break;
+          }
+          out.push(choice);
+        } else if (ch === '@' && s[i + 1] >= 'A' && s[i + 1] <= 'Z') { flush(); out.push({ from: s[++i] }); }
+        else if (inside && (ch === '|' || ch === '}' || ch === '*')) break;
+        else words += ch;
+      }
+      flush();
+      return out;
+    };
+    c = until(false);
+    if (read.size > 5000) read.clear();
+    read.set(s, c);
+    return c;
+  }
+  const write = (ps, lists) => {
+    let out = '';
+    for (const p of ps) out += typeof p === 'string' ? p : write(p.from ? parts(draw(lists[p.from])) : draw(p), lists);
+    return out;
+  };
   function expand(s, lists) {
-    for (let k = 0; k < 9 && s.includes('@'); k++) s = s.replace(/@([A-Z])/g, (_, x) => draw(lists[x]));
-    while (s.includes('{')) s = s.replace(/\{([^{}]*)\}/g, (_, xs) => draw(xs.split('|').map(x => { const [t, w] = x.split('*'); return [+(w ?? 1), t]; })));
-    s = s.replace(/\s+/g, ' ').replace(/ ([,;.])/g, '$1').trim();
-    return s[0].toUpperCase() + s.slice(1) + '.';
+    let out = write(parts(s), lists).trim();
+    if (/\s\s| [,;.]/.test(out)) out = out.replace(/\s+/g, ' ').replace(/ ([,;.])/g, '$1').trim();
+    return out[0].toUpperCase() + out.slice(1) + '.';
+  }
+  // how many of its longer words it says twice ("cut" and "cutting" are one)
+  function echoes(low) {
+    const seen = []; let twice = 0;
+    for (let i = 0, from = -1; i <= low.length; i++) {
+      const c = low.charCodeAt(i), letter = c >= 97 && c <= 122;
+      if (letter) { if (from < 0) from = i; continue; }
+      if (from >= 0 && i - from >= 4) {
+        const w = low.slice(from, low.endsWith('ing', i) ? i - 3 : low.charCodeAt(i - 1) === 115 ? i - 1 : i);
+        if (seen.includes(w)) twice++; else seen.push(w);
+      }
+      from = -1;
+    }
+    return twice;
+  }
+  // its first five words, and its last four
+  function ends(s) {
+    let a = -1, b = s.length;
+    for (let k = 0; k < 5; k++) { a = s.indexOf(' ', a + 1); if (a < 0) { a = s.length; break; } }
+    for (let k = 0; k < 4; k++) { b = b > 0 ? s.lastIndexOf(' ', b - 1) : -1; if (b < 0) break; }
+    return [s.slice(0, a), s.slice(b + 1)];
   }
   // The first of a few tries that is new to the village, neither clipped nor rambling, and does not say one thing twice.
   function speak(a, lists, [lo, hi] = [9, 20]) {
-    who = a.id;
-    let best = null;
-    const mine = own.get(who) ?? own.set(who, []).get(who), ends = t => { const w = shape(t).split(' '); return [w.slice(0, 5).join(' '), w.slice(-4).join(' ')]; };
+    speaker(a.id);
+    let best = null, mine = own.get(who);
+    if (!mine) own.set(who, mine = []);
     lo += rnd() * 5;                                                                            // most lines are nearer 14 words than 9
-    for (let k = 0; k < 24; k++) {
-      const text = expand(draw(lists.L), lists), n = text.split(' ').length, words = (text.toLowerCase().match(/[a-z]{4,}/g) ?? []).map(w => w.replace(/(ing|s)$/, ''));
-      const echo = words.length - new Set(words).size, used = said.get(shape(text));
-      const cost = (used ? 5 - Math.min(1, (clock - used) / 2000) : 0) + (n < lo || n > hi ? 2 : 0) + echo + (ends(text).some(e => mine.includes(e)) ? 2 : 0);
-      if (!best || cost < best.cost) best = { text, cost };
+    for (let k = 0; k < tries; k++) {
+      const text = expand(draw(lists.L), lists), low = text.toLowerCase(), form = shape(low), [head, tail] = ends(form), used = said.get(form);
+      let n = 1; for (let i = text.indexOf(' '); i >= 0; i = text.indexOf(' ', i + 1)) n++;
+      const cost = (used ? 5 - Math.min(1, (clock - used) / 2000) : 0) + (n < lo || n > hi ? 2 : 0) + echoes(low) + (mine.includes(head) || mine.includes(tail) ? 2 : 0);
+      if (!best || cost < best.cost) best = { text, cost, form, head, tail };
       if (!cost) break;
     }
-    mine.push(...ends(best.text)); if (mine.length > 24) mine.splice(0, 2);
-    said.set(shape(best.text), ++clock);
+    mine.push(best.head, best.tail); if (mine.length > 24) mine.splice(0, 2);
+    said.set(best.form, ++clock);
     if (said.size > 20000) said.clear();
-    return best.text.replace(/'(?=(ll|m|ve|re|t|d)\b)/g, '’');
+    return best.text.includes("'") ? best.text.replace(/'(?=(ll|m|ve|re|t|d)\b)/g, '’') : best.text;
   }
 
   // ---- what is true of this villager and its market, in the words used below ----
@@ -77,21 +146,21 @@ export function voice() {
     const second = !top && at > 0 && at >= rest[1].sure, open = !top && at > 0 && rest.every(j => !j.can || j.sure <= at);
     const best = Math.max(...Object.values(v.skills)) === v.skills[SKILL[task]], far = at > 1.5 * next.sure && at > 0;
     const R = `{reliable*13|dependable*10|steady*${f.wary ? 14 : 3}}`, noun = `{shift*${maker ? 60 : 26}|work*8${sold ? '|earner*8|income*4|earning shift' : ''}}`;
-    const C = [
+    const C = () => [
       top && [maker ? 26 : 14, 'strongest {shift*4|work*2|earner}'], top && [maker ? 8 : 30, `strongest ${R} ${noun}`],
       top && [(maker ? 20 : 6) + f.temper * 2, '{best-paying*6|strongest-paying*2|best-paid} {shift*6|work}'], top && [maker ? 14 : 2, '{most profitable*4|highest-return*2|highest-paying|highest-value} {shift*3|work}'],
       top && sold && [f.wary ? 10 : 4, 'strongest steady earner'], top && [11, `best ${R} ${noun}`], top && [9, `most {reliable*3|dependable*3|{reliable|dependable} high-value*2} ${noun}`], top && [3, `{reliable|dependable} {best-paying|best} {work|shift}`],
       !top && best && [open ? 5 : 14, `strongest ${R} {work*4|skill}`], !top && best && [5, 'strongest {work*3|skill|craft}'],
       second && [9, `{next-best*2|${R} second-best*3|second-best} {earner|work*2|shift}`], open && [30, `{best*3|strongest*2} ${R} {shift*4|work}{*5| right now| this round| I have materials for*${maker ? 0 : 1}}`],
       !top && [6, `${R} {work|shift*4${sold ? '|income*4|earner*4' : ''}}`], !top && at > 0.75 * next.sure && [5, `${R} high-value work`], f.wary && [4, `{safest|surest|steadiest} {${top ? 'strong ' : ''}work|{earner|income}*${sold ? 2 : 0}}`],
-    ].filter(Boolean);
+    ];
     // the same said with a verb
-    const P = [
+    const P = () => [
       top && [12, `pays best{*7| for me${far ? '| by far*3' : ''}}`], top && [6, '{reliably pays best|still pays best|reliably earns the most}'],
       far && [7, `{pays|earns} far {better|more} than {my other work*2|my other shifts*2|any other shift|${DOING[next.task]}}`],
       sold && at > 0 && [7, '{pays {reliably|steadily}|reliably {earns|pays} well*2|earns {reliably|steadily}|is {reliable*2|steady*2|dependable} income{*7| for me}}'], !(sold && at > 0) && [1.5, `is ${R} work{*7| for me}`],
       top && f.temper === 3 && [8, 'has my {strongest|best} {reliable |}payoff'], at > 0 && at > 0.8 * next.sure && [5, '{pays well|earns well|earns a strong return}{*6| for me}'], best && [0.06, 'is what I do best'],
-    ].filter(Boolean);
+    ];
     return { C, P, top, at, sure, sold, best, far };
   }
 
@@ -101,14 +170,14 @@ export function voice() {
       const L = `{my food reserve*9|my meal reserve*3|my food stock*2|food*5|my food*2|meals*2|food reserves*2|my food buffer${f.thin ? '|my thin food reserve*3|my thin reserve*2' : ''}${f.deep && f.wary ? '|my deep food reserve*6' : ''}}`;
       const refill = '{replenish*6|rebuild*6|restore|refill}', refills = '{replenishes*6|rebuilds*6|restores|refills}', rot = v.food >= 15;
       const T = `{*5| for {my meals|the next meal|meals ahead}*3${rot ? '| after rot*3| after {rot and meals|the meal and rot}*2| before rot {sets in|takes its share}| despite rot' : '| after tonight’s meal'}${eat > 1 ? `| for my ${high} meals*3` : ''}${f.foodOver ? '| while I sell the surplus*2' : ''}}`;
-      const N = [                                                                             // what it needs, as "I ..."
+      const N = () => [                                                                             // what it needs, as "I ..."
         !f.deep && [16, `need to ${refill} ${L}${T}`], [f.deep ? 3 : 2, `want to ${refill} {food*2|${L}}${T}`], !f.thin && [f.wary ? 4 : 1.5, `want to keep {my food reserve|food reserves|my reserve} {healthy|deep*${f.wary ? 3 : 0}|safe}${rot ? '{*2| despite rot}' : ''}`],
         f.thin && [12, 'need food {for {the next meal*3|tonight|my next meals|meals*3|tomorrow’s meal}|on hand*3|on hand for {meals|the next meal}|now}'], [3, 'need to keep {my meals|meals*2} {supplied*2|stocked*2|secure|covered}'],
         [3, `need to keep {my food reserve*3|my food stock|my reserve} {healthy*2|safe|from running {down|thin}}`], [2, 'need to keep food {stocked|coming in|on hand}'],
         eat > 1 && [6, `need food {to {sustain|support} my ${high} meals|for my ${high} meals*2|for ${num(eat)} helpings}`], rot && [2, 'need {food|the catch} to replace {what rots|the stock lost to rot}'],
         v.hunger > 0 && [22, `need {to {end the missed meals|stop going hungry|avoid another {hungry|missed} meal}|food after {missing a meal|going hungry}}`]];
       return {
-        N, S: [[62, 'I @N'],
+        N, S: () => [[62, 'I @N'],
           f.thin && [12, 'my {food reserve*3|food stock*2|meal reserve} {is {thin*4|low*2|running low}|needs rebuilding*2}'], f.v.food >= CFG.MEAL && !f.deep && [8, `my {reserve*2|food stock|current food} {is only*2|covers only} ${num(Math.floor(v.food / CFG.MEAL))} ${v.food < 2 * CFG.MEAL ? 'meal' : '{meals|helpings}'}`], [7, `{replenishing|rebuilding} {food*3|my food reserve} {protects my meals{*2| against {shortages|a thin market}}|keeps {my meals|meals} secure|will {support|protect} my ${eat > 1 ? high : 'next'} meals|keeps my reserve {healthy|from running down}}`],
           [15, `{the catch*4|it*3|fresh food*3|this catch|the extra catch} {${refills}*3|will ${refill}*2|helps rebuild} ${L}${T}`], [7, '{the catch|the extra catch|more food|fresh food} {keeps|will keep} {my meals|meals|my meals and reserve*2|meals and {surplus|reserves}*2} {covered|secure*2|supplied}'], [4, '{a deep|a safe} food reserve protects {me|my meals} {against shortages|from an empty plate}'], f.deep && [4, 'my food reserve can absorb {a slow market|a poor catch later|the rot}'],
           rot && [13, `my {food reserve*2|food stock|reserve|current food} {will {soon |}{thin|shrink|run down}|is {already |}shrinking} {from rot|after rot and meals|to rot and meals}`],
@@ -119,9 +188,9 @@ export function voice() {
           [3, 'another catch {supports|covers} {my meals and reserve|meals and surplus}'], f.sells('food') > 0.9 && [6, '{food is selling {well|strongly}|the market has strong demand}'], f.wood > 12 && [1, 'my wood {reserve|stock} {already covers|will cover} the fire'],
           x.bidding && [7, '{I need {income|food}|there is income to earn} while my house bid waits'], x.wantsHouse && f.foodOver && [5, `the surplus {can|will} {help |}fund ${f.homes ? 'another house' : 'a house'}`],
           x.netBid && [5, 'a net {should|would} {amplify|strengthen} {my future catches|the next catches}'], v.debt && x.cash < x.owed && [6, 'I need {cash|coins} {for my loan|before the loan comes due}']],
-        V: [[10, `${refills} ${L}${T}`], [5, 'keeps {my meals|meals} {secure|supplied|covered}{*2| after rot}'], [2, `{reliably |}supplies my meals`], !f.deep && [3, 'brings in {the food I need|food I need for meals}'], f.foodOver && [3, 'leaves {a surplus|extra food} to sell']],
-        W: [f.net && [3, 'while my net {is usable|boosts the catch|lasts}'], f.foodOver && [4, 'while {selling|I sell} the surplus'], f.deep && [2, 'while my reserve {is ample|covers meals}'], f.wary && !v.debt && [3, 'without {taking a gamble|risking debt}'], f.short('food') && !f.foodOver && !f.deep && [3, 'while food is scarce'], [2, 'while keeping meals {secure|stocked}'], [1, 'while the {catch|work} is steady']],
-        A: [f.thin && [16, `I need {food {for {the next meal*3|meals*2|tonight|my next meals|my ${high} meals*${eat > 1 ? 2 : 0}}|on hand*3|on hand for meals}*3|to ${refill} ${L}*2|to {keep|get} {meals|food} {stocked|on hand}}, and fishing {is my @C*3|@P}`], f.thin && [6, `My {food reserve*2|food stock*2|pantry} is {thin*2|low|nearly empty*${f.bare ? 2 : 0}}, so {I'll fish {@W|to {rebuild|refill|restore} it}*2|fishing is the {safest|steadiest|surest} way to {rebuild|refill|protect} it}`],
+        V: () => [[10, `${refills} ${L}${T}`], [5, 'keeps {my meals|meals} {secure|supplied|covered}{*2| after rot}'], [2, `{reliably |}supplies my meals`], !f.deep && [3, 'brings in {the food I need|food I need for meals}'], f.foodOver && [3, 'leaves {a surplus|extra food} to sell']],
+        W: () => [f.net && [3, 'while my net {is usable|boosts the catch|lasts}'], f.foodOver && [4, 'while {selling|I sell} the surplus'], f.deep && [2, 'while my reserve {is ample|covers meals}'], f.wary && !v.debt && [3, 'without {taking a gamble|risking debt}'], f.short('food') && !f.foodOver && !f.deep && [3, 'while food is scarce'], [2, 'while keeping meals {secure|stocked}'], [1, 'while the {catch|work} is steady']],
+        A: () => [f.thin && [16, `I need {food {for {the next meal*3|meals*2|tonight|my next meals|my ${high} meals*${eat > 1 ? 2 : 0}}|on hand*3|on hand for meals}*3|to ${refill} ${L}*2|to {keep|get} {meals|food} {stocked|on hand}}, and fishing {is my @C*3|@P}`], f.thin && [6, `My {food reserve*2|food stock*2|pantry} is {thin*2|low|nearly empty*${f.bare ? 2 : 0}}, so {I'll fish {@W|to {rebuild|refill|restore} it}*2|fishing is the {safest|steadiest|surest} way to {rebuild|refill|protect} it}`],
           f.thin && [3, `I'm short on food, so fishing {is the {steadiest|safest|surest} way to {protect my meals|cover the next meal}|comes first}`], [3, `I'll {fish*3|fish steadily} to ${refill} ${L} @W`], [2, `I'll fish to keep {my meals|meals} {stocked|secure|supplied} and {sell the surplus|hold a {deep|safe} reserve*${f.deep ? 1 : 0}|cover {the next meals|tonight's meal}}`], f.net && [5, 'My net makes fishing {pay well|a strong use of my shift|my @C*2}, and I @N'], [10, 'I @N, and fishing {is my @C*3|@P}'], f.foodOver && [2.5, "I'll fish for {steady|reliable} income and {sell the surplus|keep my reserve up|turn the extra catch into coins}"],
           rot && [2.5, `My food {reserve*2|stock} is {shrinking to rot|losing some to rot}, so I'll fish to {replace it|keep meals secure}`], f.net && f.top && [2, "I have a net and fishing pays best, so I'll {turn this shift into food|make the most of it}"]],
       };
@@ -130,15 +199,15 @@ export function voice() {
       const { v } = f, R = `{my reserve*5|my wood reserve*4|my wood stock|my stock*3|${f.wary ? 'my deep {wood |}reserve*5' : 'a {healthy|safe} reserve'}${f.thinWood ? '|my thin reserve*3' : ''}}`, refill = '{rebuild*6|replenish*4|restore|build}', T = f.fire, D = f.wary ? '{deep*6|safe}' : '{healthy|good|safe}';
       const after = `{*4| for ${T}*3| after {the fire|the fire and upkeep}| while keeping the fire lit| before stock runs low}`;
       return {
-        S: [!f.deepWood ? [38, `I {need*5|want*2} to ${refill} ${R}${after}`] : [8, `my {wood reserve|reserve|stock} {covers|can cover} ${T} while I sell {the rest|the surplus|more}`], [16, `I need {wood*2|fuel|stock*3|reserves*3|a reserve} for ${T}`], [6, `I need {fuel|firewood} and {stock to sell|saleable stock}`], [f.wary ? 22 : 3, `I want {a ${D} reserve|to keep {my reserve|my wood reserve} ${D}}{*2| for ${T}*3}`],
+        S: () => [!f.deepWood ? [38, `I {need*5|want*2} to ${refill} ${R}${after}`] : [8, `my {wood reserve|reserve|stock} {covers|can cover} ${T} while I sell {the rest|the surplus|more}`], [16, `I need {wood*2|fuel|stock*3|reserves*3|a reserve} for ${T}`], [6, `I need {fuel|firewood} and {stock to sell|saleable stock}`], [f.wary ? 22 : 3, `I want {a ${D} reserve|to keep {my reserve|my wood reserve} ${D}}{*2| for ${T}*3}`],
           f.woodOver && f.sells('wood') > 0.4 && [11, 'I can {sell the surplus*6|sell some of it|turn the surplus into {coins|cash}}{*4| for food| while keeping {enough for the fire|a reserve}*2}'], f.short('wood') && [18, '{the market is {short of*3|hungry for} wood|wood is {scarce|in short supply}|demand is {strong|above supply}|buyers are waiting}'],
           f.sells('wood') > 0.85 && [7, '{wood is selling {well|steadily}|the market is still buying}'], [1, 'wood keeps, so nothing is wasted'], f.sells('wood') < 0.5 && [3, 'any left unsold {keeps for the fire|still feeds my fire}'],
           v.cold > 0 && [12, 'I need {to relight my fire|fuel to stay warm}'], f.building && [16, `I need {materials*2|stock|wood} {for my {unfinished house*2|house build}|to finish my {house*2|${f.pays('build_house') ? 'profitable house' : 'house'}}*2}`], x.trade !== 'gather_wood' && x.trade in MAKES && [8, `{I need stock for|it builds stock for} ${MAKES[x.trade]}`],
           x.wantsHouse && [5, `{I need {coins|cash|savings} for|the income can go toward} ${f.homes ? 'another house' : 'a house'}`], x.bidding && [3, 'I need {income|cash} while my house bid waits'], v.debt && x.cash < x.owed && [6, 'I need {cash|coins} {for my loan|before the loan comes due}'],
           x.deal === 'hold' && [5, "I'm holding my spare wood for a better price"], x.deal === 'buy' && [4, 'wood is cheap enough to store'], x.deal === 'cash in' && [6, 'wood prices are good enough to sell what I held back']],
-        V: [!f.deepWood && [12, `{rebuilds|replenishes|builds} ${R}{*2| for ${T}}`], [5, `{covers|supports} ${T}`], [3, 'keeps {the fire|my fire} {lit|supplied|going}'], [5, `builds the reserve {I need |needed |}for ${T}`], f.sells('wood') > 0.85 && [4, 'sells {well|reliably}']],
-        W: [f.short('wood') && [3, 'while wood is short'], f.sells('wood') > 0.85 && [2, 'while buyers {remain|are there}'], !f.thin && [2, 'while my food {reserve |}holds out'], f.woodOver && [3, 'while selling the surplus'], [2, 'while earning {steadily|reliably}'], f.wary && !v.debt && [3, 'without {taking a gamble|risking debt}'], [2, `while covering ${T}`]],
-        A: [[f.thinWood ? 14 : 7, `I need {wood*4|fuel*2|stock*2} for ${T}, and {woodcutting*4|cutting} {is my @C*2|@P}`], [6, `I need {wood*2|fuel|stock} for ${T}, and @S`], !f.deepWood && [6, `I'll ${refill} ${R} {steadily |}@W`], [f.wary ? 9 : 2, `I'll keep my {wood |}reserve ${D} {while earning {steadily|reliably} {from cutting|from {reliable|steady} work}|and cover ${T}}`],
+        V: () => [!f.deepWood && [12, `{rebuilds|replenishes|builds} ${R}{*2| for ${T}}`], [5, `{covers|supports} ${T}`], [3, 'keeps {the fire|my fire} {lit|supplied|going}'], [5, `builds the reserve {I need |needed |}for ${T}`], f.sells('wood') > 0.85 && [4, 'sells {well|reliably}']],
+        W: () => [f.short('wood') && [3, 'while wood is short'], f.sells('wood') > 0.85 && [2, 'while buyers {remain|are there}'], !f.thin && [2, 'while my food {reserve |}holds out'], f.woodOver && [3, 'while selling the surplus'], [2, 'while earning {steadily|reliably}'], f.wary && !v.debt && [3, 'without {taking a gamble|risking debt}'], [2, `while covering ${T}`]],
+        A: () => [[f.thinWood ? 14 : 7, `I need {wood*4|fuel*2|stock*2} for ${T}, and {woodcutting*4|cutting} {is my @C*2|@P}`], [6, `I need {wood*2|fuel|stock} for ${T}, and @S`], !f.deepWood && [6, `I'll ${refill} ${R} {steadily |}@W`], [f.wary ? 9 : 2, `I'll keep my {wood |}reserve ${D} {while earning {steadily|reliably} {from cutting|from {reliable|steady} work}|and cover ${T}}`],
           [5, `Steady woodcutting {rebuilds|replenishes|builds} ${R} and {covers ${T}|is {reliable|dependable} work}`], [4, `Wood is my @C, and @S`], f.building && [8, `I need {wood*3|materials} to finish my {house*3|unfinished house} and {keep {the|my} fire {lit|going}|cover {its upkeep|the fire}|rebuild my reserve}`], [4, `I need {wood*2|stock} to {keep {the|my} fire {lit|supplied}|cover ${T}} and {rebuild my reserve*${f.deepWood ? 0 : 2}|sell the surplus}`], f.sells('wood') > 0.6 && [2, `I'll cut wood to sell and keep {some|enough} for ${T}`]],
       };
     },
@@ -147,22 +216,22 @@ export function voice() {
       const I = `{food and wood*4|my food and wood*3|my stocked food and wood|${cheap ? 'cheap inputs*4|cheap food and wood*2|modest inputs*3|modestly priced inputs' : 'inputs*3|stocked inputs*2'}|available inputs|stored supplies${f.foodOver ? '|surplus food and wood*3|spare food and wood*2' : ''}}`;
       const O = good ? '{valuable{*2|, lasting|, durable} stock*6|high-value {fish|stock}*4|{valuable|high-value} smoked fish*4|lasting wellbeing*3|durable value*2|valuable wellbeing stock*2|saleable stock}' : '{lasting wellbeing*2|{lasting|saleable} {stock|fish}*3|smoked fish for my meals and stall}', best = f.top ? '{my {strongest|best}-paying {product|output}*2|the strongest {reliable |}return*3|my strongest payoff*2}' : O;
       return {
-        S: [[18, 'I have {enough*5|the} {food and wood*4|inputs|ingredients|supplies} {for {a|the|another} batch*3|for the shift|to turn into {fish|stock}*2|on hand}'], [8, 'I can sell {the surplus*5|most of the batch|the extra fish}'], [12, `I can turn ${I} into ${O}`], [1.5, 'the fish {lasts without rotting|will not rot before it sells}'], CFG.LEARN && [4, 'it {trains|builds} my {crafting|crafting skill}'], [6, `smoked fish {adds wellbeing${f.sells('smoked fish') > 0.6 ? ' and sells well' : ''}|supports my wellbeing too}`],
+        S: () => [[18, 'I have {enough*5|the} {food and wood*4|inputs|ingredients|supplies} {for {a|the|another} batch*3|for the shift|to turn into {fish|stock}*2|on hand}'], [8, 'I can sell {the surplus*5|most of the batch|the extra fish}'], [12, `I can turn ${I} into ${O}`], [1.5, 'the fish {lasts without rotting|will not rot before it sells}'], CFG.LEARN && [4, 'it {trains|builds} my {crafting|crafting skill}'], [6, `smoked fish {adds wellbeing${f.sells('smoked fish') > 0.6 ? ' and sells well' : ''}|supports my wellbeing too}`],
           f.wants('smoked fish') && [14, '{buyers are {waiting*2|bidding}|the market {has unmet demand|still wants more}|smoked fish is {scarce|in short supply}}'], f.v.smoked < 1 && [7, 'I need to replenish my {smoked-fish|wellbeing} stock'], [4, 'I can replenish {the inputs|the food and wood} {afterward|at the market}'], x.wantsHouse && [3, `I can put the {sales|surplus} toward ${f.homes ? 'another house' : 'a house'}`], f.v.debt && x.cash < x.owed && [5, 'the sales {can|will} go toward my loan']],
-        V: [[16, `turns ${I} into ${O}`], [5, '{builds|adds|creates|supports} lasting wellbeing{| stock}'], CFG.LEARN && [2, 'trains my crafting'], [3, 'replenishes my {smoked-fish|wellbeing} stock']],
-        W: [f.wants('smoked fish') && [3, 'while buyers are waiting'], [2, 'while I have the {inputs|supplies}'], [1, 'while my stock covers the inputs']],
-        A: [[16, `Smoking {turns*3|converts*2} ${I} into ${best}{, and @S*3| and lasting wellbeing*2|}`], [8, `Smoking {is my @C|fish is my @C}, turning ${I} into ${O}`], [f.top ? 6 : 0, 'Smoking has {my {strongest|best} {reliable|dependable|} {payoff|return}|the best {reliable |}return}, and @S'], [2, `I'll turn ${I} into ${O}, and @S`], x.pieces > 2 && [5, `${n} smoked fish {are my @C|give a strong {return|payoff}${f.top ? '|beat my other shifts*2' : ''}}{, and @S*3| and lasting wellbeing}`]],
+        V: () => [[16, `turns ${I} into ${O}`], [5, '{builds|adds|creates|supports} lasting wellbeing{| stock}'], CFG.LEARN && [2, 'trains my crafting'], [3, 'replenishes my {smoked-fish|wellbeing} stock']],
+        W: () => [f.wants('smoked fish') && [3, 'while buyers are waiting'], [2, 'while I have the {inputs|supplies}'], [1, 'while my stock covers the inputs']],
+        A: () => [[16, `Smoking {turns*3|converts*2} ${I} into ${best}{, and @S*3| and lasting wellbeing*2|}`], [8, `Smoking {is my @C|fish is my @C}, turning ${I} into ${O}`], [f.top ? 6 : 0, 'Smoking has {my {strongest|best} {reliable|dependable|} {payoff|return}|the best {reliable |}return}, and @S'], [2, `I'll turn ${I} into ${O}, and @S`], x.pieces > 2 && [5, `${n} smoked fish {are my @C|give a strong {return|payoff}${f.top ? '|beat my other shifts*2' : ''}}{, and @S*3| and lasting wellbeing}`]],
       };
     },
     craft_net(f, x) {
       const { v, p } = f, cheap = v.netWood * p.wood < 0.45 * p.nets, wood = `{${cheap ? 'cheap wood*3|' : ''}wood*2|my wood|${v.netWood} wood}`, sale = '{a {valuable|strong|high-value|much more valuable} {sale*3|net*2}*4|one I can sell well}';
       return {
-        S: [f.one('nets') && [14, 'a buyer is {waiting|bidding}'], f.wants('nets') && [40, '{buyers are {waiting*8|bidding*2|bidding {strongly|well}*3|short of supply*2}|the market has {eager buyers*2|unmet demand}}'], f.short('nets') && [20, '{nets are {scarce*2|in short supply}|the market is short of {them*3|nets}|demand is {strong|far above supply*2|well beyond supply}|scarce supply should help the sale}'],
+        S: () => [f.one('nets') && [14, 'a buyer is {waiting|bidding}'], f.wants('nets') && [40, '{buyers are {waiting*8|bidding*2|bidding {strongly|well}*3|short of supply*2}|the market has {eager buyers*2|unmet demand}}'], f.short('nets') && [20, '{nets are {scarce*2|in short supply}|the market is short of {them*3|nets}|demand is {strong|far above supply*2|well beyond supply}|scarce supply should help the sale}'],
           [5, 'I can sell {this one*2|the net for cash|one for far more than the wood*' + (cheap ? 2 : 0) + '}'], [3, `I have {enough|the} wood {for one|on hand}`], [0.7, 'fishers will need another before long'], p.nets > 1.6 * v.netWood * p.wood && [5, `{nets still {fetch|sell for} a {good|strong} price|the sale value {far exceeds|is well above} the cost of the wood|a finished one should bring about ${coins(p.nets)} coins*0.6}`], f.top && [3, '{no other shift|nothing else I do} {pays|earns} as much'], CFG.LEARN && [2, 'it {trains|builds} my crafting {skill|}'], x.wantsHouse && [3, `the sale can {fund|go toward} ${f.homes ? 'another house' : 'a house'}`],
           v.debt && x.cash < x.owed && [5, 'the sale {can|will} go toward my loan']],
-        V: [[6, `turns ${wood} into ${sale}`], f.sells('nets') > 0.8 && [4, 'sells {well|reliably|for a strong price}'], [2, 'makes good use of my crafting skill'], f.short('nets') && [2, 'meets a market short of them']],
-        W: [f.wants('nets') && [3, 'while buyers are waiting'], f.short('nets') && [2, 'while they are scarce'], [1, 'while my wood lasts']],
-        A: [[f.top ? 34 : 14, 'Nets are my @C, and @S'], f.short('nets') && [16, `Nets are scarce and {my crafting shift*3|${f.best ? 'my strongest skill' : 'one shift'}|crafting one} {turns|can turn} ${wood} into ${sale}`], f.short('nets') && f.top && [7, 'Nets are scarce and {crafting them|crafting one|this} is my @C'], f.top && [7, `Nets ${f.far ? '{sell for far more|pay far better}' : 'pay better'} than {my other work|my other shifts}, and @S`],
+        V: () => [[6, `turns ${wood} into ${sale}`], f.sells('nets') > 0.8 && [4, 'sells {well|reliably|for a strong price}'], [2, 'makes good use of my crafting skill'], f.short('nets') && [2, 'meets a market short of them']],
+        W: () => [f.wants('nets') && [3, 'while buyers are waiting'], f.short('nets') && [2, 'while they are scarce'], [1, 'while my wood lasts']],
+        A: () => [[f.top ? 34 : 14, 'Nets are my @C, and @S'], f.short('nets') && [16, `Nets are scarce and {my crafting shift*3|${f.best ? 'my strongest skill' : 'one shift'}|crafting one} {turns|can turn} ${wood} into ${sale}`], f.short('nets') && f.top && [7, 'Nets are scarce and {crafting them|crafting one|this} is my @C'], f.top && [7, `Nets ${f.far ? '{sell for far more|pay far better}' : 'pay better'} than {my other work|my other shifts}, and @S`],
           [3, "I'll {make|craft} {a|another} net to sell @W"], f.top && [5, "{A net|Net-making|Net crafting} has {my strongest|the best} {reliable |}{payoff|return}, and @S"]],
       };
     },
@@ -173,25 +242,27 @@ export function voice() {
       const wb = '{lasting*9|steady*5|enduring|recurring} wellbeing', value = '{strong sale value*5|sale value*2|resale value}', demand = '{strong buyer demand*6|strong demand*2|eager buyers}';
       // one it will live in, or one it will sell (and that keeps it well until it goes)
       const its = own ? (buyers ? `${wb}{ and ${demand}*4| and ${value}*3|*2}` : `${wb}{ and {sale value|resale value}|*2}`) : (buyers ? `{${demand}*2|${value} and ${demand}*2|${wb} or ${value}*3}` : `{${wb} or sale value*2|sale value}`);
-      const S = [f.one('houses') && [8, 'a buyer is {waiting|bidding}'], buyers && [14, 'buyers are {waiting*5|bidding strongly*2|bidding}'], own && [16, `{its|the} ${wb} is worth {the ${rem}{shifts|wood and shifts}*2|more than {another {quick sale*2|shift's pay}|idle coins|selling the wood}*2|far more than {holding coins|another work shift}}`], !own && [6, '{it adds|a house adds} wellbeing until {it sells|I sell it}'],
+      const S = () => [f.one('houses') && [8, 'a buyer is {waiting|bidding}'], buyers && [14, 'buyers are {waiting*5|bidding strongly*2|bidding}'], own && [16, `{its|the} ${wb} is worth {the ${rem}{shifts|wood and shifts}*2|more than {another {quick sale*2|shift's pay}|idle coins|selling the wood}*2|far more than {holding coins|another work shift}}`], !own && [6, '{it adds|a house adds} wellbeing until {it sells|I sell it}'],
         v.homes < 1 && [3, 'I want the wellbeing {of my own home|a first house brings}'], [4, `{the {next share of wood|wood for this shift} is on hand|I have the wood for this shift${v.wood - v.due.wood >= v.trancheWood * n ? '|all the wood it needs is on hand*2' : ''}}`], buyers && [5, '{strong sale value*2|the going price} makes {it|the shifts} worthwhile'], [2, 'an unfinished house {gives|earns} nothing'], v.debt && x.cash < x.owed && [4, 'the sale {can|will} go toward my loan']];
       const gets = own ? `${wb}{ and ${buyers ? value : 'sale value'}*${buyers ? 3 : 1}|*2}` : `{${wb} until it sells|{a strong sale|sale value}*${buyers ? 2 : 0.5}}`;
-      const V = [[14, `{adds|earns|secures|unlocks*2|gives} ${gets}`], buyers && [5, `turns {stored wood|my wood|the remaining wood} into ${own ? '{lasting wellbeing|lasting value|a valuable home}' : '{a strong sale|lasting value}'}`], [2, 'pays back the wood and shifts'], buyers && [3, 'meets {strong buyer demand|the waiting buyers}']];
-      const W = [buyers && [4, 'while {buyers are {waiting*2|bidding}|demand is strong*2}'], [2, 'while I have the wood']], B = [[1, its]];
+      const V = () => [[14, `{adds|earns|secures|unlocks*2|gives} ${gets}`], buyers && [5, `turns {stored wood|my wood|the remaining wood} into ${own ? '{lasting wellbeing|lasting value|a valuable home}' : '{a strong sale|lasting value}'}`], [2, 'pays back the wood and shifts'], buyers && [3, 'meets {strong buyer demand|the waiting buyers}']];
+      const W = () => [buyers && [4, 'while {buyers are {waiting*2|bidding}|demand is strong*2}'], [2, 'while I have the wood']], B = [[1, its]];
       // "its lasting wellbeing and strong buyer demand justify the remaining shifts"
-      const X = [own && buyers && [20, `its ${wb} and {${demand}*4|${value}*2} {justify {the ${rem}{shifts|wood and shift}|finishing it}*4|{beat|outweigh} {another job|other work|another quick sale}*3|make {it|the shifts} worthwhile}`], own && !buyers && [10, `its ${wb} {justifies the ${rem}shifts|{beats|outweighs} {another job|other work}}`], buyers && !own && [14, `its {strong sale value|resale value} {justifies the ${rem}shifts|{beats|outweighs} {another job|other work}|makes {it|the shifts} worthwhile}`], [8, '@S']];
+      const X = () => [own && buyers && [20, `its ${wb} and {${demand}*4|${value}*2} {justify {the ${rem}{shifts|wood and shift}|finishing it}*4|{beat|outweigh} {another job|other work|another quick sale}*3|make {it|the shifts} worthwhile}`], own && !buyers && [10, `its ${wb} {justifies the ${rem}shifts|{beats|outweighs} {another job|other work}}`], buyers && !own && [14, `its {strong sale value|resale value} {justifies the ${rem}shifts|{beats|outweighs} {another job|other work}|makes {it|the shifts} worthwhile}`], [8, '@S']];
       const lead = f.top ? [[12, 'Building is my @C, and @S'], [5, 'Building houses {is my @C|@P}, and @S']] : [];
-      return f.building ? { S, V, B, W, X, A: [[20, `I'll {finish*14|continue*2|keep building} ${H}; @X`], [13, `I'll {finish*3|continue} ${H} for @B`], [10, `I'll finish ${H} ${left}; @X`], [6, `I'll finish ${H} {@W*2|and secure ${gets}}`], [3, `I will {finish|keep advancing} ${H}, and @S`],
+      return f.building ? { S, V, B, W, X, A: () => [[20, `I'll {finish*14|continue*2|keep building} ${H}; @X`], [13, `I'll {finish*3|continue} ${H} for @B`], [10, `I'll finish ${H} ${left}; @X`], [6, `I'll finish ${H} {@W*2|and secure ${gets}}`], [3, `I will {finish|keep advancing} ${H}, and @S`],
         [20, `Finishing {${near ? 'the nearly complete house*2|' : ''}this house*3|my house*3|the house*2} @V`], [6, `${n === 1 ? 'One {more |steady |}shift finishes' : `${num(n)} {more |steady |}shifts {will |}finish`} {the house*2|this house|my house} and ${n === 1 ? '{unlocks|secures}' : '{unlock|secure}'} ${gets}`], [3, `I can finish {this|the} house ${left}, and @S`], ...lead] }
-        : { S, V, B, W, X, A: [[10, `I have {enough wood|the wood*2|the materials*2} {for the first building shift|to start a house}, and @S`], [8, `{I'll start*2|I can start} ${f.homes ? 'another' : 'a'} house {${buyers ? 'while buyers are {waiting|bidding}|' : ''}while the wood is ready|with the wood on hand}; @X`], [6, `{Starting a house|A new house} @V`], ...lead.map(([w, s]) => [w * 2, s])] };
+        : { S, V, B, W, X, A: () => [[10, `I have {enough wood|the wood*2|the materials*2} {for the first building shift|to start a house}, and @S`], [8, `{I'll start*2|I can start} ${f.homes ? 'another' : 'a'} house {${buyers ? 'while buyers are {waiting|bidding}|' : ''}while the wood is ready|with the wood on hand}; @X`], [6, `{Starting a house|A new house} @V`], ...lead.map(([w, s]) => [w * 2, s])] };
     },
   };
 
   return {
-    chance: (a, p) => { who = a.id; return rnd() < p; },
+    // at a gallop it takes less care over its words: nobody can read that fast
+    quick: on => { tries = on ? 3 : 24; },
+    chance: (a, p) => { speaker(a.id); return rnd() < p; },
     // eat: helpings from now on; why: 'heap' | 'worth' (more) · 'broke' | 'thin' | 'dear' (less) · 'same' (as before)
     table: (a, { v, p, usual, from, eat, why, cash, goal }) => {
-      who = a.id;
+      speaker(a.id);
       const EAT = CFG.WELLBEING.EAT, held = v.cash / 100, one = Math.abs(eat - from) === 1, big = eat === 3 ? 'third' : 'second', gain = (EAT[eat] - EAT[from]).toFixed(1), cost = CFG.MEAL * p.food * (eat - from), rot = v.food >= 15, dear = p.food > 1.05 * usual;
       const left = v.food - v.due.food, thin = left < 2 * CFG.MEAL * eat, plenty = v.food > v.reserve.food + 2 * CFG.MEAL, temper = Math.min(3, Math.floor(a.traits.risk * 4)), deep = temper === 0 ? '|my deep food reserve*4' : '';
       const n0 = eat > 1 ? 'two helpings' : 'one helping', X = `{extra helping*7|extra meal*2|extra food*4|${one ? `${big} helping*5` : 'extra helpings'}}`, G = `{steady*7|lasting*3|reliable|extra|recurring} wellbeing{*3| gain*3}`;
@@ -229,7 +300,7 @@ export function voice() {
 
     // what: 'net' | 'house' (the whole sum it lacks) | 'bid' (what the bank will give towards one) | 'keep' (food, fire and materials)
     borrow: (a, { gap, what, homes }) => {
-      who = a.id;
+      speaker(a.id);
       return speak(a, { L: what === 'net' ? [
         [3, `I'll borrow {against {my spare goods|what I own} |}for a net, {which should|since it should} pay back {in stronger catches|through bigger catches}`], [2, `A {small|modest} loan {buys|gets} me a net, and {bigger|stronger} catches should {repay it|pay it back}`], [1, `Fishing without a net costs me more than a loan of ${coins(gap)} would`],
       ] : what === 'keep' ? [
@@ -244,29 +315,29 @@ export function voice() {
 
     // Orders carry a reason too: the island's feed and the log both show it.
     order: (a, { side, good, price, quantity, v, p, cash, woodFor, making, pressed, strapped }) => {
-      who = a.id;
+      speaker(a.id);
       const g = { house: 'houses', net: 'nets', smoked_fish: 'smoked fish' }[good] ?? good, last = p[g], b = v.book[g], homes = v.homes, r = price / last;
       const near = r > 1.25 ? '{well|far} over the last price' : r < 0.75 ? 'well under the last price' : r > 1.03 ? '{a little|slightly} over the last price' : r < 0.97 ? '{a little|just} under the last price' : '{near|at about} the last price', eager = b.wanted > b.sold && b.wanted > 0, slow = (v.sellThrough[g] ?? 1) < 0.6;
       const next = { craft_net: '{my next|another} net', build_house: v.building != null ? '{the next building shift|my unfinished house|the house I am building}' : '{the first building shift|a new house}', smoke_fish: '{the next batch of fish|smoking|smoking more fish}' }[making] ?? 'my work';
       const L = {
-        'buy food': [v.hunger > 0 && [14, `I'm {hungry|already hungry|hungry again} {and need food {on hand|for the next meal|now}|, so {securing a meal|the next meal} comes first}`], v.hunger > 0 && [6, 'I need food after {missing a meal|going hungry}{*2|, bidding @N}'], [9, 'I need food for {the next meal|my next meals|coming meals|meals after this round}{*2|, bidding @N}'], [6, '{Rebuild|Refill|Restore|Replenish|Top up} my {food|meal} {reserve|stock}{*2|; bid @N}'], [5, '{Keep|Secure} {meals|my meals|the next meals} {covered|supplied|in reserve}{*2|; bid @N}'],
+        'buy food': () => [v.hunger > 0 && [14, `I'm {hungry|already hungry|hungry again} {and need food {on hand|for the next meal|now}|, so {securing a meal|the next meal} comes first}`], v.hunger > 0 && [6, 'I need food after {missing a meal|going hungry}{*2|, bidding @N}'], [9, 'I need food for {the next meal|my next meals|coming meals|meals after this round}{*2|, bidding @N}'], [6, '{Rebuild|Refill|Restore|Replenish|Top up} my {food|meal} {reserve|stock}{*2|; bid @N}'], [5, '{Keep|Secure} {meals|my meals|the next meals} {covered|supplied|in reserve}{*2|; bid @N}'],
           making === 'smoke_fish' && [8, 'I need food {for the next batch|to smoke|for meals and smoking}{*2|, bidding @N}'], eager && [6, 'Food {is short|is scarce|sold out}, so I bid @N to {secure|get} {some|my meals|a meal}'], [3, `I am ${num(quantity)} food short of {the|a} {reserve|stock} I {like|want} to {keep|hold}`]],
-        'buy wood': [v.cold > 0 && [12, 'I need wood to {relight my fire|get warm again|end the cold}{*2|, bidding @N}'], woodFor > 0 ? [14, `I need {the |}wood for ${next}{*3|, bidding @N}`] : [9, `I need {wood|fuel} for {the fire|warmth|my fire${homes ? '|the fire and house upkeep*3' : ''}}{*2|, bidding @N}`], woodFor > 0 && [4, `{Stock up on|Secure} {wood|materials} for ${next}`], [4, '{Keep|Hold} {fuel|firewood|some wood} in {reserve|stock}{*2|; bid @N}'], eager && [3, 'Wood is {short|scarce}, so I bid @N to {secure|get} some']],
-        'buy net': [[7, `A net ${CFG.TASKS.gather_food.netYield >= 1.9 * CFG.TASKS.gather_food.yield ? '{doubles|roughly doubles|greatly improves}' : 'improves'} my {catch|fishing catch} {for|over} several shifts{*2|, so I bid @N}`], [5, 'I need a net {to fish well|for {stronger|better} catches|to keep fishing worthwhile}{*2| and will pay @N}'], [6, '{A|This} net {should|will} {pay for itself|pay back} {over several shifts|through bigger catches|in extra food}{*2|, so I bid @N}'], eager && [4, 'Nets are {scarce|short}, so I bid @N {to get one|for one}']],
-        'buy smoked_fish': r >= 1 ? [[8, 'A piece of smoked fish {adds|gives} {strong|good|extra} wellbeing{*2|, so I bid @N}'], [5, 'I want {smoked fish|a piece} for its wellbeing{*2|, bidding @N}'], [4, '{Keep|Hold} {a piece of|some} smoked fish in stock for {its|the} wellbeing'], eager && [5, 'Smoked fish is {scarce|short}, so I bid @N to {get|secure} {one|a piece}']] : [[3, "I'd {like|take} {a|one} {smoked fish|piece} for its wellbeing, but only at {a fair|my own|a low} price"], [3, 'Smoked fish {adds|gives} {strong|good|extra} wellbeing {if I can get it cheaply|at the right price|, but I will not pay the going price}'], [2, 'I {want|value} the wellbeing {boost|bonus}, but my {coins|cash} {matter more|have better uses} at {this|the going} price']],
-        'buy house': [[10, `A {${homes === 1 ? 'second house*3|house' : homes ? 'house|further house' : 'first house*3|house*2'}} {gives|earns|pays|adds} {lasting*3|steady} wellbeing{*2|, and {builders need to see {a buyer|my bid}|my coins earn none${cash >= price ? '|I have cash to bid with' : ''}}*3| every round|, so I bid @N}`], [5, `A house's lasting {wellbeing*3|comfort} is worth {this bid|{buying|bidding} @N|{more|far more} than {idle coins|idle cash}}`], [3, `I want ${homes ? 'another' : 'my first'} house {for its {lasting|steady} wellbeing|more than {idle|spare} coins}{*2|, bidding @N}`], b.wanted > 2 && [4, `{Others|Other buyers|${num(b.wanted)} buyers} {are bidding|want houses} too, so I bid @N{*2| for lasting wellbeing}`]],
-        'sell food': [[8, '{Sell|Offer} {the|my} surplus {food |}{before it rots*2|and keep {enough for meals|a meal reserve}*2}{*2|, asking @N}'], [6, 'I have more food than {I can eat before it rots|my meals need}{*2|, so I ask @N}'], eager && [5, 'Food demand is strong, so I can sell {my|the} {surplus|extra}{*2| @N}'], slow && [6, 'Food is {selling slowly|oversupplied}, so I ask @N to {clear|move} {the|my} surplus'], cash < 8 && [7, 'I need {coins|cash}, so I am selling {what food I can spare|spare food}'], [3, "I'd rather {sell|clear} {spare|surplus} food than let it rot{*2|, asking @N}"]],
-        'sell wood': [[8, '{Sell|Offer} {surplus|spare|extra} wood @N{ and keep {my|a} reserve|}'], [5, 'I can {sell|spare} this wood {and still keep {the fire|my fire} going|and keep a reserve for the fire}'], [4, 'Turn {surplus|spare} wood into {coins|cash}{*2|, asking @N}'], slow && [7, 'Wood is {oversupplied|selling slowly}, so I ask @N to {clear|move} {some|my surplus}'], eager && [5, '{Buyers want wood|Wood is wanted}, so I {am selling|can sell} my surplus{*2| @N}'], r > 1.12 && [40, "I'm asking {more than|well over} the last price because wood keeps {and can wait|while I wait for a better market}"], cash < 8 && [6, 'I need {coins|cash}, so I am selling {spare wood|what wood I can spare}']],
-        'sell net': [[6, '{I can spare a net|I can sell this net}{*2|, asking @N}'], [5, 'Turn {a|this} net into {coins|cash}{*2| @N}'], eager && [9, '{Fishers are bidding for nets|Nets are {scarce|wanted}}, so I can sell {one|mine}{*2| @N}'], cash < 30 && [7, 'I need {coins|cash} more than {a|this} net']],
-        'sell smoked_fish': [[8, `{Sell|Offer} {spare|extra|surplus} smoked fish @N{ and keep some for myself|}`], [6, 'I have more smoked fish than I need{*2|, so I ask @N}'], eager && [6, 'Buyers want smoked fish, so I can sell {my|the} {extra|surplus}{*2| @N}'], slow && [5, 'Smoked fish is selling slowly, so I ask @N'], cash < 30 && [6, 'I need {coins|cash}, so I am selling spare smoked fish']],
-        'sell house': [pressed && [20, 'I need to sell a house {to cover my loan|before the loan comes due}'], strapped && [14, 'I need coins, so I am selling {a house|one of my houses}{*2| @N}'], homes > 1 && [6, `I can spare one of my ${num(homes)} houses{*2| @N}`], [5, '{Sell|Offer} {the|this|my} finished house @N{*2| to fund {my next work|the next one}}'], eager && [6, 'Buyers are {waiting|bidding} for houses, so I can sell {one|this one}{*2| @N}']],
+        'buy wood': () => [v.cold > 0 && [12, 'I need wood to {relight my fire|get warm again|end the cold}{*2|, bidding @N}'], woodFor > 0 ? [14, `I need {the |}wood for ${next}{*3|, bidding @N}`] : [9, `I need {wood|fuel} for {the fire|warmth|my fire${homes ? '|the fire and house upkeep*3' : ''}}{*2|, bidding @N}`], woodFor > 0 && [4, `{Stock up on|Secure} {wood|materials} for ${next}`], [4, '{Keep|Hold} {fuel|firewood|some wood} in {reserve|stock}{*2|; bid @N}'], eager && [3, 'Wood is {short|scarce}, so I bid @N to {secure|get} some']],
+        'buy net': () => [[7, `A net ${CFG.TASKS.gather_food.netYield >= 1.9 * CFG.TASKS.gather_food.yield ? '{doubles|roughly doubles|greatly improves}' : 'improves'} my {catch|fishing catch} {for|over} several shifts{*2|, so I bid @N}`], [5, 'I need a net {to fish well|for {stronger|better} catches|to keep fishing worthwhile}{*2| and will pay @N}'], [6, '{A|This} net {should|will} {pay for itself|pay back} {over several shifts|through bigger catches|in extra food}{*2|, so I bid @N}'], eager && [4, 'Nets are {scarce|short}, so I bid @N {to get one|for one}']],
+        'buy smoked_fish': () => r >= 1 ? [[8, 'A piece of smoked fish {adds|gives} {strong|good|extra} wellbeing{*2|, so I bid @N}'], [5, 'I want {smoked fish|a piece} for its wellbeing{*2|, bidding @N}'], [4, '{Keep|Hold} {a piece of|some} smoked fish in stock for {its|the} wellbeing'], eager && [5, 'Smoked fish is {scarce|short}, so I bid @N to {get|secure} {one|a piece}']] : [[3, "I'd {like|take} {a|one} {smoked fish|piece} for its wellbeing, but only at {a fair|my own|a low} price"], [3, 'Smoked fish {adds|gives} {strong|good|extra} wellbeing {if I can get it cheaply|at the right price|, but I will not pay the going price}'], [2, 'I {want|value} the wellbeing {boost|bonus}, but my {coins|cash} {matter more|have better uses} at {this|the going} price']],
+        'buy house': () => [[10, `A {${homes === 1 ? 'second house*3|house' : homes ? 'house|further house' : 'first house*3|house*2'}} {gives|earns|pays|adds} {lasting*3|steady} wellbeing{*2|, and {builders need to see {a buyer|my bid}|my coins earn none${cash >= price ? '|I have cash to bid with' : ''}}*3| every round|, so I bid @N}`], [5, `A house's lasting {wellbeing*3|comfort} is worth {this bid|{buying|bidding} @N|{more|far more} than {idle coins|idle cash}}`], [3, `I want ${homes ? 'another' : 'my first'} house {for its {lasting|steady} wellbeing|more than {idle|spare} coins}{*2|, bidding @N}`], b.wanted > 2 && [4, `{Others|Other buyers|${num(b.wanted)} buyers} {are bidding|want houses} too, so I bid @N{*2| for lasting wellbeing}`]],
+        'sell food': () => [[8, '{Sell|Offer} {the|my} surplus {food |}{before it rots*2|and keep {enough for meals|a meal reserve}*2}{*2|, asking @N}'], [6, 'I have more food than {I can eat before it rots|my meals need}{*2|, so I ask @N}'], eager && [5, 'Food demand is strong, so I can sell {my|the} {surplus|extra}{*2| @N}'], slow && [6, 'Food is {selling slowly|oversupplied}, so I ask @N to {clear|move} {the|my} surplus'], cash < 8 && [7, 'I need {coins|cash}, so I am selling {what food I can spare|spare food}'], [3, "I'd rather {sell|clear} {spare|surplus} food than let it rot{*2|, asking @N}"]],
+        'sell wood': () => [[8, '{Sell|Offer} {surplus|spare|extra} wood @N{ and keep {my|a} reserve|}'], [5, 'I can {sell|spare} this wood {and still keep {the fire|my fire} going|and keep a reserve for the fire}'], [4, 'Turn {surplus|spare} wood into {coins|cash}{*2|, asking @N}'], slow && [7, 'Wood is {oversupplied|selling slowly}, so I ask @N to {clear|move} {some|my surplus}'], eager && [5, '{Buyers want wood|Wood is wanted}, so I {am selling|can sell} my surplus{*2| @N}'], r > 1.12 && [40, "I'm asking {more than|well over} the last price because wood keeps {and can wait|while I wait for a better market}"], cash < 8 && [6, 'I need {coins|cash}, so I am selling {spare wood|what wood I can spare}']],
+        'sell net': () => [[6, '{I can spare a net|I can sell this net}{*2|, asking @N}'], [5, 'Turn {a|this} net into {coins|cash}{*2| @N}'], eager && [9, '{Fishers are bidding for nets|Nets are {scarce|wanted}}, so I can sell {one|mine}{*2| @N}'], cash < 30 && [7, 'I need {coins|cash} more than {a|this} net']],
+        'sell smoked_fish': () => [[8, `{Sell|Offer} {spare|extra|surplus} smoked fish @N{ and keep some for myself|}`], [6, 'I have more smoked fish than I need{*2|, so I ask @N}'], eager && [6, 'Buyers want smoked fish, so I can sell {my|the} {extra|surplus}{*2| @N}'], slow && [5, 'Smoked fish is selling slowly, so I ask @N'], cash < 30 && [6, 'I need {coins|cash}, so I am selling spare smoked fish']],
+        'sell house': () => [pressed && [20, 'I need to sell a house {to cover my loan|before the loan comes due}'], strapped && [14, 'I need coins, so I am selling {a house|one of my houses}{*2| @N}'], homes > 1 && [6, `I can spare one of my ${num(homes)} houses{*2| @N}`], [5, '{Sell|Offer} {the|this|my} finished house @N{*2| to fund {my next work|the next one}}'], eager && [6, 'Buyers are {waiting|bidding} for houses, so I can sell {one|this one}{*2| @N}']],
       }[`${side} ${good}`];
       return L && speak(a, { L, N: [[1, near]] }, [5, 18]);
     },
 
     // x: everything decide() weighed for the shift (stub.mjs). The case it falls in picks the frames.
     shift: (a, x) => {
-      who = a.id;
+      speaker(a.id);
       const { v, p, why, pick, short, from, trade, loan, deal, pressed, strapped } = x, owed = v.debtNow / 100;
       const f = facts(a, x), own = claims(f, pick), J = SUBJECT[pick];
       Object.assign(f, { top: own.top, best: own.best, far: own.far });
@@ -312,11 +383,11 @@ export function voice() {
       if (deal === 'hold' && pick !== 'gather_wood') news.push([2, `${J} {is my @C|@P} while my spare wood waits for a better price`]);
       // the common case: a claim about the work and a second reason. A house in hand speaks for itself.
       // (one with nothing better to claim than a steady trade talks more about what it needs)
-      const house = pick === 'build_house', C = house ? 0.04 : own.top ? 1 : own.best ? 0.6 : 0.35, P = house ? 0.04 : own.top ? 1 : 1.6, sum = T.A.filter(Boolean).reduce((t, l) => t + l[0], 0), rest = { gather_food: 44, gather_wood: 62, smoke_fish: 60, craft_net: 45, build_house: 150 }[pick];
+      const house = pick === 'build_house', C = house ? 0.04 : own.top ? 1 : own.best ? 0.6 : 0.35, P = house ? 0.04 : own.top ? 1 : 1.6, frames = T.A().filter(Boolean), sum = frames.reduce((t, l) => t + l[0], 0), rest = { gather_food: 44, gather_wood: 62, smoke_fish: 60, craft_net: 45, build_house: 150 }[pick];
       return say([...news,
         [52 * C, `${J} {is*30|remains} my @C, and @S`], [15 * C, `${J} is my @C and @V`], [15 * P, `${J} @P, and @S`], [10 * P, `${J} @P and @V`], [7 * C, `${J} {is my @C|@P}; @S`], [4 * C, `${J} is my @C @W`],
         !own.top && !house && [9, `${J} @V, and @S`], !own.top && !house && [5, `${J} @V @W`],
-        ...T.A.filter(Boolean).map(([w, s]) => [w / sum * rest, s])]);
+        ...frames.map(([w, s]) => [w / sum * rest, s])]);
     },
   };
 }

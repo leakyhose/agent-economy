@@ -1,0 +1,81 @@
+/* The title page: a plain sheet on the left with a hairline edge, and the map in the rest. The sheet is
+   as wide as the scene's `pad` in App.jsx (min(560px, 42vw)), so the island sits in the middle of what is left. */
+.menu { position: fixed; inset: 0; z-index: 30; pointer-events: none; font-size: 15px; line-height: 1.5; }
+.sheet { --gutter: clamp(28px, 4vw, 56px); pointer-events: auto; width: min(560px, 42vw); height: 100%; overflow-y: auto; scroll-padding-bottom: 90px; padding: clamp(24px, 4vh, 88px) var(--gutter) 0; background: var(--bg); border-right: 1px solid var(--line); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.sheet [tabindex="-1"] { outline: none; }
+.sheet h1 { font-size: clamp(34px, 3vw, 44px); line-height: 1.1; letter-spacing: -.02em; margin-bottom: 20px; }
+.sheet .howto h1 { font-size: 30px; margin: 0; }
+.sheet h2 { font-size: 15px; font-weight: 500; color: var(--ink-2); padding-bottom: 8px; border-bottom: 1px solid var(--line-strong); display: flex; justify-content: space-between; }
+.sheet .note { color: var(--ink-2); }
+.lede { text-wrap: pretty; font-size: 16px; }
+.lede + .lede { margin-top: 12px; }
+.lede + .link { font-size: 16px; margin-top: 14px; }
+.block { margin-top: 32px; }
+.acts { display: flex; flex-wrap: wrap; gap: 12px; padding: 14px 0 20px; position: sticky; bottom: 0; background: var(--bg); }   /* always in reach, however short the window */
+.acts .note { width: 100%; }
+.acts .btn[aria-disabled] { opacity: .6; cursor: default; }
+
+.block > dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.block > dl > div:last-child { border-bottom: 0; }
+.block > dl dt { color: var(--ink-2); }
+
+.menu input[type=radio] { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--control); border-radius: 50%; cursor: pointer; }
+.menu input[type=radio]:checked { border-color: var(--mark); background: radial-gradient(circle, var(--mark) 3.5px, transparent 4px); }
+.menu input[type=radio]:focus-visible { border-radius: 50%; }
+.who { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+.who label { display: flex; align-items: center; gap: 11px; min-height: 50px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.who label:has(:checked) { color: var(--ink); }
+.ways { display: grid; }
+.ways > * { grid-area: 1 / 1; min-width: 0; }
+.ways > [inert] { visibility: hidden; }
+.ways .line { border-bottom: 1px solid var(--line); }
+.ways .line > :first-child { color: var(--ink-2); }
+.ways p { color: var(--ink-2); margin: 12px 0 10px; }
+.line { display: grid; grid-template-columns: 96px 1fr; align-items: center; min-height: 46px; }
+.line > div { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+.line > div label { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.line input[type=password] { width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--control); border-radius: var(--r); background: var(--deep); }
+.line input[aria-invalid=true] { border-color: var(--bad); }
+.line input::placeholder { color: var(--ink-2); opacity: 1; }
+.count { grid-template-columns: 96px 1fr 44px; border-bottom: 1px solid var(--line); }
+.count output { text-align: right; font-variant-numeric: tabular-nums; }
+/* what there is to say before the buttons: an error, or that it is taking a while */
+.error, form > .note:not(:empty) { padding: 12px 0 14px; border-top: 1px solid var(--line); }
+.error { color: var(--bad); }
+.error p + p { color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+
+.howto header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 28px; }
+.howto section { margin: 0 0 30px; }
+.howto section > p { margin-top: 10px; }
+.howto > .btn { margin-bottom: 40px; }
+.howto li { display: grid; grid-template-columns: 84px 1fr; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.howto table { width: 100%; }
+.howto :is(th, td) { text-align: left; vertical-align: top; padding: 9px 16px 9px 0; border-bottom: 1px solid var(--line); }
+.howto thead th { font-weight: 500; color: var(--ink-2); padding-top: 0; border-color: var(--line-strong); }
+.howto :is(th, td):first-child { width: 128px; }
+.howto :is(th, td):last-child { padding-right: 0; width: 42%; }
+
+@media (max-height: 800px) and (min-width: 901px) {
+  .sheet h1 { margin-bottom: 12px; }
+  .lede + .lede { margin-top: 8px; } .lede + .link { margin-top: 8px; }
+  .block { margin-top: 20px; }
+  .line, .who label { min-height: 42px; } .line input[type=password] { height: 34px; }
+  .ways p { margin: 8px 0 10px; }
+}
+
+/* where the buttons may lie over what scrolls under them, a line parts the two */
+@media (max-height: 660px), (max-width: 900px) { .acts { border-top: 1px solid var(--line); } }
+
+/* On a narrow screen the map is the top of the page and the sheet scrolls up over it. */
+@media (max-width: 900px) {
+  .app.at-menu .scene { inset: 0 0 auto; height: 28svh; }
+  .menu { overflow-y: auto; }
+  .sheet { --gutter: 20px; width: 100%; height: auto; min-height: 72%; margin-top: 28vh; margin-top: 28svh; padding-top: 24px; overflow: visible; border-right: 0; border-top: 1px solid var(--line); }
+  .reading .sheet { margin-top: 0; min-height: 100%; border-top: 0; }
+  .sheet h1 { font-size: 30px; margin-bottom: 12px; }
+  .block { margin-top: 28px; }
+  .line { grid-template-columns: 78px 1fr; } .count { grid-template-columns: 78px 1fr 44px; }
+  .howto :is(th, td) { padding-right: 12px; }
+  .howto :is(th, td):first-child { width: 96px; }
+  .howto :is(th, td):last-child { width: 45%; }
+}

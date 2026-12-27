@@ -108,23 +108,28 @@ const keyOf = (name, p) => runtimeKeys.get(name) ?? process.env[p.key];
 // Does the SERVER have a key of its own for this provider? (What the key screen asks.)
 export const hasEnvKey = name => !!process.env[lookup(name)?.key];
 // a personal Anthropic key spans workspaces and must name one (ANTHROPIC_WORKSPACE_ID)
-const clientFor = (name, p) => (typeof p.api === 'function' ? p.api() : p.api) === 'anthropic'
-  ? new Anthropic({ apiKey: keyOf(name, p), maxRetries: 0,
+const clientFor = (name, p, key = keyOf(name, p)) => (typeof p.api === 'function' ? p.api() : p.api) === 'anthropic'
+  ? new Anthropic({ apiKey: key, maxRetries: 0,
       ...(process.env.ANTHROPIC_WORKSPACE_ID ? { defaultHeaders: { 'anthropic-workspace-id': process.env.ANTHROPIC_WORKSPACE_ID } } : {}) })
-  : new OpenAI({ apiKey: keyOf(name, p), ...(p.baseURL ? { baseURL: p.baseURL } : {}) });
+  : new OpenAI({ apiKey: key, ...(p.baseURL ? { baseURL: p.baseURL } : {}) });
 // One cheap request before a village is built on a key: does the provider accept it, and does
 // it know the model? Returns why not, or null. A village on a dead key runs silently on
 // nobody's decisions, which is worse than saying so.
-export async function checkKey(name, model) {
+export async function checkKey(name, key, model) {
   const p = lookup(name);
   if (!p || !PROVIDERS[name] || name === 'deepinfra') return null;
-  try { await clientFor(name, p).models.retrieve(modelFor(name, model)); return null; }
+  try { await clientFor(name, p, key).models.retrieve(modelFor(name, model)); return null; }
   catch (e) { return String(e?.error?.error?.message ?? e?.error?.message ?? e?.message ?? e).slice(0, 240); }
 }
 
 // What the dashboard offers: the free stub, everything above, and .env's own if it is neither.
 export const providerNames = () => [...new Set(['stub', ...Object.keys(PROVIDERS),
   ...(lookup(CFG.PROVIDER) ? [CFG.PROVIDER] : [])])];
+
+// What a visitor may pick: on the hosted site, the scripted village and the two providers
+// people have keys for; at a desk, everything.
+const PUBLIC = ['stub', 'openai', 'anthropic'];
+export const offered = () => process.env.HOSTED === '1' ? providerNames().filter(n => PUBLIC.includes(n)) : providerNames();
 
 // The model a run on this provider thinks with. MODEL belongs to the provider .env names:
 // picking another one on the dashboard runs that provider's own default, never a slug the

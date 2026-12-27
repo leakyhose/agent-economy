@@ -117,6 +117,26 @@ const ACTIVITIES = new Set(['gather_food', 'gather_wood', 'craft_net', 'smoke_fi
 const DEFAULTABLE = new Set(['reason', 'wood', 'nets', 'houses']);
 const REQUIRED = Object.fromEntries(buildTools().map(d => [d.name, (d.input_schema.required ?? []).filter(k => !DEFAULTABLE.has(k))]));
 
+const ceilings = shop => { const out = {}; for (let g = 0; g < GOODS.length; g++) out[GOODS[g]] = (shop[g]?.max ?? 0) / 100; return out; };
+// Parts of view() (below) as they are this moment, for a second look at one thing: it reads what is asked for and no more.
+class Now {
+  constructor(W, a) { this.W = W; this.a = a; }
+  get round() { return this.W.round + 1; }
+  get food() { return this.W.availGood(this.a, FOOD); }
+  get wood() { return this.W.availGood(this.a, WOOD); }
+  get nets() { return this.W.availGood(this.a, NETS); }
+  get smoked() { return this.W.availGood(this.a, SMOKED); }
+  get houses() { return this.W.sellable(this.a, HOUSES); }
+  get jobs() { return this.W.jobValues(this.a); }
+  get credit() { return this.W.ltvBps() > 0; }
+  get debt() { return this.a.debt; }
+  get debtNow() { return this.W.debtNow(this.a); }
+  get dueIn() { return this.W.roundsUntilDue(this.a); }
+  get rate() { return this.W.ratePerRound(); }
+  get term() { return this.W.termRounds(); }
+  get maxLoan() { return this.W.maxLoan(this.a, this.W.freePledge(this.a)); }
+}
+
 export function makeTools(W, a) {
   const acted = { activity: null, orders: 0, failed: false, answered: false };
   const log = { saw: null, actions: [] };      // written to the run log after each decision
@@ -400,7 +420,16 @@ export function makeTools(W, a) {
     return no(`Unknown tool "${name}".`);
   }
 
-  // structured view for the stub brain (the LLM gets observe() text instead)
+  // structured view for the stub brain (the LLM gets observe() text instead). The part of it that is the market's:
+  const market = () => ({
+    // share of what was offered that sold, last 5 rounds (1 when nothing was offered)
+    sellThrough: Object.fromEntries(GOODS.map((g, i) => { const r = W.recentSales(i); return [g, r.offered ? Math.min(1, r.sold / r.offered) : 1]; })),
+    prices: Object.fromEntries(GOODS.map((g, i) => [g, W.prices[i] / 100])),
+    traded: GOODS.map((_, g) => W.traded(g)),
+    book: Object.fromEntries(GOODS.map((g, i) => { const L = W.lastLadder?.[i]; return [g, { offered: L?.offered ?? 0, wanted: L?.wanted ?? 0, sold: L?.sold ?? 0,
+      bid: (L?.bids.top[0]?.[0] ?? 0) / 100, ask: (L?.asks.top[0]?.[0] ?? 0) / 100,
+      bids: (L?.bids.top ?? []).map(l => l[0] / 100), asks: (L?.asks.top ?? []).map(l => l[0] / 100) }]; })),
+  });
   function view() {
     return {
       cash: a.cash, availCash: W.availCash(a), hunger: a.hunger, cold: a.cold,
@@ -413,19 +442,13 @@ export function makeTools(W, a) {
       // takes (a fresh house when there is none), the wood a whole one takes and the next shift's share
       building: a.building?.shifts ?? null, buildShifts: W.buildShiftsLeft(a), houseWood: W.houseWood(a), trancheWood: W.trancheWood(a),
       credit: W.ltvBps() > 0, debtNow: W.debtNow(a),
-      // share of what was offered that sold, last 5 rounds (1 when nothing was offered)
-      sellThrough: Object.fromEntries(GOODS.map((g, i) => { const r = W.recentSales(i); return [g, r.offered ? Math.min(1, r.sold / r.offered) : 1]; })),
-      prices: Object.fromEntries(GOODS.map((g, i) => [g, W.prices[i] / 100])),
       skills: a.skills, netWood: W.netWood(a), debt: a.debt, dueIn: W.roundsUntilDue(a),
       maxLoan: W.maxLoan(a, W.freePledge(a)),
       yields: { food: CFG.TASKS.gather_food.yield * W.skill(a, 'gather_food') * W.catch(), wood: CFG.TASKS.gather_wood.yield * W.skill(a, 'gather_wood') },
       // the rest of what observe() says in words: the round, the cost of credit, last round's book, what tore or sold
-      round: W.round + 1, rate: W.ratePerRound(), term: W.termRounds(), traded: GOODS.map((_, g) => W.traded(g)),
-      book: Object.fromEntries(GOODS.map((g, i) => { const L = W.lastLadder?.[i]; return [g, { offered: L?.offered ?? 0, wanted: L?.wanted ?? 0, sold: L?.sold ?? 0,
-        bid: (L?.bids.top[0]?.[0] ?? 0) / 100, ask: (L?.asks.top[0]?.[0] ?? 0) / 100,
-        bids: (L?.bids.top ?? []).map(l => l[0] / 100), asks: (L?.asks.top ?? []).map(l => l[0] / 100) }]; })),
+      round: W.round + 1, rate: W.ratePerRound(), term: W.termRounds(), ...W.marketView(market),
       // what its shopping list will pay at most, as observe() quotes it
-      ceiling: Object.fromEntries(GOODS.map((g, i) => [g, (a.shop[i]?.max ?? 0) / 100])),
+      ceiling: ceilings(a.shop),
       reserve: { food: W.stallReserve(a, FOOD), wood: W.stallReserve(a, WOOD) }, target: { food: W.shopTarget(a, FOOD), wood: W.shopTarget(a, WOOD), smoked: W.shopTarget(a, SMOKED) },
       due: { food: W.roundUse(a, FOOD), wood: W.roundUse(a, WOOD), smoked: W.roundUse(a, SMOKED) }, lastJob: a.lastJob?.task ?? null,
     };
@@ -435,5 +458,5 @@ export function makeTools(W, a) {
   const close = () => { closed = true; };
   // Did the agent answer (a model reply, or any tool call)? A decision that errored out is not one.
   const answered = () => acted.answered || log.actions.length > 0;
-  return { defs: toolDefs(), exec, badCall, observe, view, acted, log, close, answered, signal: null };
+  return { defs: toolDefs(), exec, badCall, observe, view, now: new Now(W, a), availCash: () => W.availCash(a), acted, log, close, answered, signal: null };
 }

@@ -1,19 +1,30 @@
 // One /state poll and one /events stream for the whole app.
 //
-// Before this was a single page, three things each polled the backend on their own: the
-// island page every 3s, the 3D scene every 2s, the dashboard every 1s, and two of them
-// opened an EventSource of their own. Here there is one of each, shared by every view and
-// kept alive across a switch, so the scene and the feed never restart.
+// There is one of each, shared by everything on the page, so the scene and the feed never restart.
 
-const POLL_MS = 1000;
+const POLL_MS = 1000, SOONEST_MS = 400;     // rounds can come ten a second: the whole state is not fetched for each
 
 let snapshot = null;        // the last successful /state
 let error = null;           // the last fetch error, or null
-let inFlight = false;
+let inFlight = null;
 let timer = null;
 const subs = new Set();     // (snapshot, error) => void
 const sseSubs = new Set();  // (message) => void
 let events = null;
+
+// Every transaction seen to settle, newest first. /state only carries the last round or two, so
+// the page keeps its own list for as long as it is open.
+const KEEP = 200;
+let settled = [], ledger = null;
+function keepSettled(s) {
+  if (s.chain?.ledger !== ledger) { ledger = s.chain?.ledger; settled = []; }              // another village
+  const seen = new Set(settled.map(t => t.sig));
+  // a village that runs ahead of its chain lists them as they settle; one that waits, with their rounds
+  const all = [...(s.chain?.settled ?? []), ...(s.events ?? []).flatMap(e => (e.sigs ?? []).map(t => ({ sig: t.sig, what: t.what, round: e.round })))];
+  const fresh = all.filter(t => !seen.has(t.sig) && seen.add(t.sig));
+  if (fresh.length) settled = [...fresh, ...settled].sort((a, b) => b.round - a.round).slice(0, KEEP);
+}
+export const getSettled = () => settled;
 
 function emit() {
   for (const fn of subs) {
@@ -21,18 +32,27 @@ function emit() {
   }
 }
 
-export async function refresh() {
-  if (inFlight) return snapshot;
-  inFlight = true;
+/** Ask for /state, one call at a time. `fresh`: an answer already on its way was asked too early to do. */
+export function refresh(fresh) {
+  if (inFlight) return fresh === true ? inFlight.then(() => refresh()) : inFlight;
+  return inFlight = ask();
+}
+let soon = null, askedAt = 0;
+function refreshSoon() {
+  soon ??= setTimeout(() => { soon = null; refresh(); }, Math.max(0, askedAt + SOONEST_MS - Date.now()));
+}
+async function ask() {
+  askedAt = Date.now();
   try {
     const res = await fetch('/state', { cache: 'no-store' });
     if (!res.ok) throw new Error(`state request failed (${res.status})`);
     snapshot = await res.json();
+    keepSettled(snapshot);
     error = null;
   } catch (e) {
     error = e.message || String(e);
   } finally {
-    inFlight = false;
+    inFlight = null;
   }
   emit();
   return snapshot;
@@ -47,9 +67,14 @@ function openEvents() {
     for (const fn of sseSubs) {
       try { fn(message); } catch (e) { console.error('sse subscriber failed:', e); }
     }
-    if (message.type === 'round' || message.type === 'error') refresh();
+    if (message.type === 'round' || message.type === 'error') refreshSoon();
   };
-  events.onerror = () => { /* EventSource reconnects by itself; the poll covers the gap */ };
+  // A dropped connection comes back by itself. One answered with an error (the village was just
+  // changing hands, say) is closed for good, so that one is opened again here; the poll covers the gap.
+  events.onerror = () => {
+    if (events.readyState !== EventSource.CLOSED) return;
+    events = null; setTimeout(openEvents, 2000);
+  };
 }
 
 function start() {
@@ -86,6 +111,11 @@ export async function command(endpoint, body) {
   let parsed = null;
   try { parsed = await res.json(); } catch { /* an empty body is fine */ }
   if (!res.ok) throw new Error(parsed?.error || `${endpoint} failed`);
-  await refresh();
+  // a new village answers from a process of its own: the stream is opened again to listen to that one
+  if (endpoint === '/start') { events?.close(); events = null; openEvents(); }
+  await refresh(true);
   return parsed;
 }
+
+/** Somebody is at the menu, about to start a village of so many: the server makes one ready. */
+export const warm = agents => { fetch('/warm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agents }) }).catch(() => {}); };
