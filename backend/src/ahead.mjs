@@ -13,15 +13,19 @@
 import crypto from 'node:crypto';
 import { ComputeBudgetProgram, PublicKey } from '@solana/web3.js';
 import {
-  accruedDebt, dividendPerAgent, lockedValue, refusal,
+  accruedDebt, dividendPerAgent, lockedValue, refusal, rpc as post,
   BANK, FIRE_SALE_BPS, FOOD, FORGIVE_BELOW, N_GOODS, PROGRAM_ID,
 } from './chain.mjs';
 
 const ROUNDS_BEHIND = 40;                 // the chain may be this far behind the village before the village waits for it
 const CHECK_MS = 5000;                    // how often the two are compared
-const IN_FLIGHT = 24;                     // transactions on their way at once
+// Transactions on their way at once. The validator says what has become of one when the slot it ran in is over,
+// 200 ms on ours, so this is the most a slot can settle: at 24 a village of a hundred was held to 930 rounds a minute.
+// When some have to go again there are fewer for a while, never under the second figure.
+const IN_FLIGHT = 80, AT_LEAST = 24;
+const PER_MESSAGE = 24;                   // sent in one message to the validator, which takes 50 KB
 const LOST_MS = 2500;                     // one not heard of for this long is looked into
-const STEPS = 80, STEP = 1.1;             // see `offer`
+const STEPS = 700, STEP = 1.01;           // see `offer`
 const TX_BYTES = 1232, TX_UNITS = 1_400_000;
 const G = [...Array(N_GOODS).keys()];
 const nap = ms => new Promise(r => setTimeout(r, ms));
@@ -214,7 +218,7 @@ export function goAhead(chain, first, { onError = () => {}, onSettled = () => {}
 
   // ---- in line for the chain ---------------------------------------------------------------------
   // { ix, bytes, keys, units, round, ticket, what } an instruction; { check } a place to stop and compare.
-  let line = [], wake = null, closed = false, dead = false, tickets = 0, landed = 0, resent = 0, compared = 0, lastCheck = now();
+  let line = [], wake = null, closed = false, dead = false, tickets = 0, landed = 0, resent = 0, compared = 0, waited = 0, lastCheck = now();
   const waiting = [];                                          // those held up until the chain has caught up
   const names = new Map(), nameOf = k => { const id = k._bn; let s = names.get(id); if (!s) { if (names.size > 20_000) names.clear(); names.set(id, s = k.toBase58()); } return s; };
   // what a transaction is made of, for packing: every account once, and each instruction's own bytes
@@ -264,17 +268,11 @@ export function goAhead(chain, first, { onError = () => {}, onSettled = () => {}
     for (;; n--) { const p = pack(ix.clear(0, Array(n - 1).fill({ agent: 0, qty: 1, limit: 1 }), [{ agent: seller, qty: 1, limit: 1 }])); if (bare + p.bytes + 32 * new Set(p.keys.filter(k => !headKeys.includes(k))).size <= TX_BYTES) return n; }
   };
   const most = { MAX_ORDERS_PER_TX: longest(chain.MAX_ORDERS_PER_TX, 0), MAX_ORDERS_BANK_TX: longest(chain.MAX_ORDERS_BANK_TX, BANK) };
-  let hash = null, hashAt = 0, chainSeq = seq, step = STEPS, sent = [];      // sent: { ops, units, at, next, sigs, tries }, oldest first; how they are packed never changes
+  let hash = null, hashAt = 0, chainSeq = seq, step = STEPS, window = IN_FLIGHT, sent = [];      // sent: { ops, units, at, next, sigs, tries }, oldest first; how they are packed never changes
+  const rpc = calls => post(conn.rpcEndpoint, calls);
   async function fresh() {
     if (hash && now() - hashAt < 1000) return;
     hash = new PublicKey((await conn.getLatestBlockhash('processed')).blockhash).toBuffer(); hashAt = now();
-  }
-  // Straight to the validator, several calls to a message: it takes them in the order they are written.
-  async function rpc(calls) {
-    const res = await fetch(conn.rpcEndpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(calls.map(([method, params], id) => ({ jsonrpc: '2.0', id, method, params }))), signal: AbortSignal.timeout(10_000) });
-    const out = (await res.json()).sort((a, b) => a.id - b.id), bad = out.find(o => o.error);
-    if (bad) throw new Error(bad.error.message);
-    return out.map(o => o.result);
   }
   /** As many of the next in line as one transaction holds. */
   function take(from) {
@@ -295,51 +293,57 @@ export function goAhead(chain, first, { onError = () => {}, onSettled = () => {}
   }
   // Of the transactions it is holding, a validator runs first the one that pays most for what it costs, not the
   // one that came first. So each offers a little less than the one before it, for STEPS of them, and then
-  // the line empties and it begins again from the top. (cost_model.rs: the units asked for, 720 a signature,
-  // 300 a writable account, the bytes, the loaded data; half the 5,000 lamports for a signature counts already.)
-  function offer(units, signed) {
-    const cost = units + 720 * signed + 300 * 45 + 300 + 16_384;
-    return Math.max(1, Math.round((100_000 * STEP ** step * cost / 1e6 - 2500 * signed) * 1e6 / units));
+  // the line empties and it begins again from the top. What it costs has to be reckoned as the validator does it,
+  // to better than a STEP: with a guess at the accounts, a small one behind a big one went first, and everything
+  // behind the two had to be sent again. (cost_model.rs: the units asked for, 720 a signature, 300 a writable
+  // account, a quarter of the instructions' bytes, the loaded data; half the 5,000 lamports for a signature counts already.)
+  function offer(units, { signed, writable, bytes }) {
+    const cost = units + 720 * signed + 300 * writable + Math.floor(bytes / 4) + 16_384 + 1;
+    return Math.max(1, Math.round((200_000 * STEP ** step * cost / 1e6 - 2500 * signed) * 1e6 / units));
   }
   // The bytes that are signed, as Solana lays them out: who signs and who may change, the accounts (each once,
   // the payer first, signers before the rest and those that change before those only read), the blockhash, and
-  // the instructions by the places of their accounts. web3.js does the same at ten times the cost.
+  // the instructions by the places of their accounts. web3.js does the same at ten times the cost. `weighed` is
+  // told what it comes to before the instructions are written down, for the one that names the fee.
   const short = n => n < 128 ? [n] : [n & 0x7f | 0x80, n >> 7];
-  function message(ins) {
+  function message(ins, weighed) {
     const all = new Map([[nameOf(authority.publicKey), { key: authority.publicKey, s: true, w: true }]]);
     const put = (key, s, w) => { const k = nameOf(key), x = all.get(k); if (x) { x.s ||= s; x.w ||= w; } else all.set(k, { key, s, w }); };
     for (const i of ins) { for (const k of i.keys) put(k.pubkey, k.isSigner, k.isWritable); put(i.programId, false, false); }
     const rank = x => (x.s ? 0 : 2) + (x.w ? 0 : 1), list = [...all].sort((a, b) => rank(a[1]) - rank(b[1])), place = new Map(list.map(([k], i) => [k, i])), count = r => list.filter(([, x]) => rank(x) === r).length;
+    weighed({ signed: count(0) + count(1), writable: count(0) + count(2), bytes: ins.reduce((t, i) => t + i.data.length, 0) });
     const parts = [Buffer.from([count(0) + count(1), count(1), count(3), ...short(list.length)]), ...list.map(([, x]) => x.key.toBuffer()), hash, Buffer.from(short(ins.length))];
     for (const i of ins) parts.push(Buffer.from([place.get(nameOf(i.programId)), ...short(i.keys.length), ...i.keys.map(k => place.get(nameOf(k.pubkey))), ...short(i.data.length)]), i.data);
     return { msg: Buffer.concat(parts), signers: list.filter(([, x]) => x.s).map(([k]) => k) };
   }
   function make(b) {
-    const again = b.tries++, signed = b.ops.some(o => o.signer) ? 2 : 1;
+    const again = b.tries++;
     const units = again ? TX_UNITS - again : b.units;           // a second try is not the same transaction
-    const ins = [ComputeBudgetProgram.setComputeUnitLimit({ units }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: offer(units, signed) })];
-    step--;
+    const price = ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }), ins = [ComputeBudgetProgram.setComputeUnitLimit({ units }), price];
     let clock = null, n = b.at;
     for (const o of b.ops) {
       if (o.round !== clock) { ins.push(ix.turn(n & 0xffff, o.round)); n++; clock = o.round; }
       ins.push(o.ix);
     }
-    const { msg, signers } = message(ins);
+    const { msg, signers } = message(ins, x => price.data.writeBigUInt64LE(BigInt(offer(units, x)), 1));
+    step--;
     b.next = n; b.done = null; b.sentAt = now();
     return Buffer.concat([Buffer.from([signers.length]), ...signers.map(k => crypto.sign(null, msg, k === authority.publicKey.toBase58() ? me : other)), msg]).toString('base64');
   }
   async function send(some) {
-    if (!some.length) return;
-    await fresh();
-    (await rpc(some.map(b => ['sendTransaction', [make(b), { encoding: 'base64', skipPreflight: true }]]))).forEach((sig, i) => some[i].sigs.push(sig));
+    for (let i = 0; i < some.length; i += PER_MESSAGE) {
+      const part = some.slice(i, i + PER_MESSAGE);
+      await fresh();
+      (await rpc(part.map(b => ['sendTransaction', [make(b), { encoding: 'base64', skipPreflight: true }]]))).forEach((sig, k) => part[k].sigs.push(sig));
+    }
   }
   const heard = async sigs => sigs.length ? (await rpc([['getSignatureStatuses', [sigs]]]))[0].value : [];
-  function arrived(b, sig) { chainSeq = b.next; landed++; onSettled(sig, b.ops); }
+  function arrived(b, sig) { chainSeq = b.next; landed++; if (window < IN_FLIGHT) window++; onSettled(sig, b.ops); }
   async function settleLine() {
     // fill the window
     const more = [];
     if (step < 1 && !sent.length) step = STEPS;
-    for (let at = sent.at(-1)?.next ?? chainSeq; sent.length < IN_FLIGHT && more.length < step;) {
+    for (let at = sent.at(-1)?.next ?? chainSeq; sent.length < window && more.length < step;) {
       const t = take(0);
       if (!t.ops.length) break;
       line.splice(0, t.ops.length);
@@ -348,7 +352,7 @@ export function goAhead(chain, first, { onError = () => {}, onSettled = () => {}
     }
     await send(more);
     // hear what has become of them
-    if (!more.length) await nap(8);
+    if (!more.length) await nap(lag() > 1 ? 20 : 8);
     const asked = sent.filter(b => b.sigs.length), value = await heard(asked.map(b => b.sigs.at(-1)));
     asked.forEach((b, i) => { b.done = value[i]; });
     while (sent.length && sent[0].done && !sent[0].done.err) arrived(sent[0], sent.shift().sigs.at(-1));
@@ -362,7 +366,7 @@ export function goAhead(chain, first, { onError = () => {}, onSettled = () => {}
     if (!sent.length) return;
     if ((sent[0].at & 0xffff) !== at) throw new Error(`the chain refused what the village had worked out: it is at ${at}, not ${sent[0].at & 0xffff}`);
     if (sent[0].done?.err && ++sent[0].refused > 3) throw new Error(`the chain refused what the village had worked out: ${JSON.stringify(sent[0].done.err)} (${sent[0].ops.map(o => o.what).join(', ')})`);
-    resent += sent.length; hash = null; step = STEPS;
+    resent += sent.length; hash = null; step = STEPS; window = Math.max(AT_LEAST, window >> 1);
     if (process.env.AHEAD_DEBUG) console.log(`DBG again ${sent.length}: ${JSON.stringify(sent[0].done?.err ?? 'lost')} try ${sent[0].tries}`);
     await send(sent);
   }
@@ -441,11 +445,16 @@ export function goAhead(chain, first, { onError = () => {}, onSettled = () => {}
     payPurses: async () => [],                                 // `rest` does
     settleCash: async () => [],
     /** Resolves once the chain is close enough behind for another round. */
-    async room() { while (!closed && lag() >= ROUNDS_BEHIND) await new Promise(r => waiting.push(r)); },
+    async room() {
+      if (closed || lag() < ROUNDS_BEHIND) return;
+      const since = now();
+      while (!closed && lag() >= ROUNDS_BEHIND) await new Promise(r => waiting.push(r));
+      waited += now() - since;
+    },
     /** Everything so far is on the chain, and has been compared. */
     settled: () => closed ? Promise.resolve() : new Promise(r => mark(r)),
     lag,
-    stats: () => ({ landed, resent, compared, waiting: line.length + sent.length }),
+    stats: () => ({ landed, resent, compared, waited: Math.round(waited), waiting: line.length + sent.length }),
     close() { closed = true; wake?.(); chain.close(); },
   };
 }

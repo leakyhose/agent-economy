@@ -35,7 +35,8 @@ function openDoor() {
   const MAX_GAMES = num('MAX_GAMES', 8) || 1, KEEP_RUNS = num('KEEP_RUNS', 0), MAX_ROUNDS = num('MAX_ROUNDS', 0);
   const IDLE_MS = num('IDLE_MS', HOSTED ? 120_000 : 0);
   const READ_MS = 30 * 60_000;                               // how long a finished one stays open to read
-  const LIFE_MS = HOSTED ? 60 * 60_000 : 0;                  // a village left paused still ends
+  const LIFE_MS = HOSTED ? 60 * 60_000 : 0;                  // a village on somebody's key, or one left paused, ends after this; a scripted one plays on while a page is open on it
+  const DISK_LOW = num('DISK_LOW_MB', 1000) * 1e6;           // room there must be left where the ledger is kept
   const WARM_MS = num('WARM_MS', 5 * 60_000), REST_MS = 60_000;   // what is kept ready after the last sign of somebody at the menu, and after a village ends
 
   // ---- the games --------------------------------------------------------------------
@@ -51,7 +52,8 @@ function openDoor() {
     g.ready = new Promise((resolve, reject) => {
       g.child.on('message', m => {
         if (m.port) { g.port = m.port; resolve(g); }
-        if ('running' in m) { g.dir = m.running; g.since = Date.now(); if (!g.dir) { pruneRuns(); keepValidator(REST_MS); } }
+        if ('paused' in m) g.paused = m.paused ? Date.now() : 0;
+        if ('running' in m) { g.dir = m.running; g.since = Date.now(); g.endless = !!m.endless; g.paused = 0; if (!g.dir) { pruneRuns(); keepValidator(REST_MS); } }
       });
       g.child.on('error', reject);
       g.child.on('exit', code => {
@@ -73,6 +75,7 @@ function openDoor() {
     });
     r.on('error', reject); r.end(body && JSON.stringify(body));
   });
+  const full = () => { try { const { bavail, bsize } = fs.statfsSync(LEDGER_TMP); return bavail * bsize < DISK_LOW; } catch { return false; } };
   const stopGame = g => ask(g, 'POST', '/stop?saved').catch(() => {});
   async function closeGame(g) {
     if (g.closing) return;
@@ -83,10 +86,12 @@ function openDoor() {
   setInterval(() => {
     const now = Date.now();
     for (const g of nexts.values()) if (now - g.warm > WARM_MS) closeGame(g);
+    // The ledger grows as long as anybody plays, and a full disk takes everything on the machine with it.
+    if (validator && full()) { console.error('the disk is nearly full: every village is stopped, and the ledger goes'); keepUntil = 0; for (const g of procs) if (g.dir) stopGame(g); }
     if (validator && now > keepUntil && !running()) stopValidator();
     for (const g of games.values()) {
       // gone, or still looking at a village that finished a good while ago
-      const left = IDLE_MS && (!g.streams.size && now - g.seen > IDLE_MS || !g.dir && now - g.since > READ_MS), old = LIFE_MS && g.dir && now - g.since > LIFE_MS;
+      const left = IDLE_MS && (!g.streams.size && now - g.seen > IDLE_MS || !g.dir && now - g.since > READ_MS), since = g.endless ? g.paused || now : g.since, old = LIFE_MS && g.dir && now - since > LIFE_MS;
       if (left) closeGame(g);
       else if (old) stopGame(g);
     }

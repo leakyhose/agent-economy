@@ -21,6 +21,8 @@ import { AREAS, groundAt } from './layout.js';
 import { buildScenery } from './scenery.js';
 import { crowd } from './crowd.js';
 import { areaAt, buildOutlines } from './outline.js';
+import { standing } from './town.js';
+import { holdings } from './stores.js';
 
 const FOV = 17;                                                  // a long lens: the back of the island is hardly smaller than the front
 const HOME = { theta: -0.2, phi: 0.76, tall: 0.58, wide: 0.92 };   // where the island is seen from until somebody turns it: from higher up on a tall stage, lower on a wide one
@@ -108,7 +110,7 @@ class Island3D extends HTMLElement {
   margin() { return this.inset ? [0, 0] : this.pad; }
   // 0 while the village lives at its own pace, 1 when the island goes by as fast as it can: a villager is then
   // followed from further off and with a slower eye, and nobody is swung round them.
-  rush() { return Math.min(1, Math.log(this.pace || 1) / 2.5); }
+  rush() { return Math.min(1, Math.log(this.pace || 1) / 1.8); }
   // how far off the camera means to be
   reach() { const o = this.orbit; return this.followed != null ? (this.inset ? 74 : o.near) * (1 + 1.5 * this.rush()) : o.whole * (this.calm ? 1.12 : this.inset ? 1 : o.zoom); }
 
@@ -181,17 +183,25 @@ class Island3D extends HTMLElement {
 
 
 
-  /** The houses there are, those going up, and what is for sale, from /state. */
+  /** The houses there are, those going up, what is in store and what is for sale, from /state. */
   raise(s) {
     if (!s) return;
-    this.scenery.setWares(s.agents?.length ? s.market?.ladder : null);
-    if (!s.agents?.length) return this.scenery.setHouses(36, [0, 1, 2].map(id => ({ id, done: 1 - id * 0.3 })));   // the title screen's picture of a village
-    this.scenery.setHouses(s.agents.reduce((n, a) => n + (a.houses || 0), 0),
-      s.agents.filter(a => a.building != null).map(a => ({ id: a.id, done: a.buildShifts ? a.building / a.buildShifts : 0, frame: this.blobs.get(a.id)?.st?.frame })));
+    const V = this.scenery, born = !!s.agents?.length, village = born ? s.chain?.ledger : null;
+    if (born && village === this._village && s.round < this._raised) return;               // an older answer than the last
+    this._raised = s.round;
+    // seconds for what has changed since the last look to be shown in; none for another village, or with nobody looking
+    const over = born && village === this._village && !document.hidden && !STILL.matches ? 0.35 - 0.2 * this.rush() : 0;
+    this._village = village;
+    V.setWares(born ? s.market?.ladder : null);
+    V.setStores(born ? holdings(s) : null, s.agents?.length, over);
+    if (!born) { V.setTown(36); return V.setHouses([0, 1, 2].map(id => ({ id, done: 1 - id * 0.3 }))); }   // the title screen's picture of a village
+    const { lived, bank } = standing(s);
+    V.setTown(lived, bank, over);
+    V.setHouses(s.agents.filter(a => a.building != null).map(a => ({ id: a.id, done: a.buildShifts ? a.building / a.buildShifts : 0, frame: this.blobs.get(a.id)?.st?.frame })), this.brief);
   }
 
   // Nothing that throws a shadow on the ground moves, villagers apart, so shadows are drawn once
-  // and again only when a house is added.
+  // and again only when something is built or stacked, a few times a second at most (scenery.js).
   bakeShadows() { this._bake = 2; }
 
   // How far back the whole island fits in what the panel leaves of the stage, and the point to look

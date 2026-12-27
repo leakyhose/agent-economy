@@ -38,6 +38,8 @@ const small = p => p.id === 'workshop-front';
 export const BENCHES = sitesOf('workshop').flatMap(p => (small(p) ? [[0.1, 0], [-4.7, 0]] : [[-8.2, -3.5], [-2.8, -3.5, 1], [-8.2, 3.5, 1], [-2.8, 3.5]]).map(([a, f, turned]) => thing(p, a, f, { len: 2.6, dep: 1.4, h: 1.1 }, turned)));
 /** Racks where fish is smoked: a pole at height `h` over embers, two people a side. */
 export const RACKS = sitesOf('workshop').flatMap(p => (small(p) ? [0] : [-3.6, 3.6]).map(f => thing(p, small(p) ? 5.2 : 4.6, f, { len: 4.2, dep: 1, h: 1.7 })));
+/** What one home more adds to the height of a house, and how many there may be in one. */
+export const FLOOR = 1.18, HIGHEST = 12;
 /** Where houses are put up: `len` by `dep`, posts `h` high. */
 export const HOUSE = { len: 3.4, dep: 2.8, h: 2, ridge: 3.2 };
 export const FRAMES = [0, 1, 2, 3].flatMap(k => sitesOf('site').map(p => thing(p, k % 2 ? 4 : -4, k === 0 || k === 3 ? -5.2 : 5.2, { ...HOUSE }, false))).map((f, i) => {
@@ -181,7 +183,7 @@ const STATIONS = {
 const made = {};
 /** The least there is between two people who stand still: nobody touches a neighbour, even drawn large from afar. */
 export const ROOM = 2.9;
-const clear = (x, z) => inland(x, z) > 2 && !SOLIDS.some(b => { const [a, f] = from(b, x, z); return Math.abs(a) < b.len / 2 + 0.8 && Math.abs(f) < b.dep / 2 + 0.8; }) && !TREES.some(t => Math.hypot(t.x - x, t.z - z) < 1.3) && !PLOTS.some(p => Math.hypot(p.x - x, p.z - z) < 3.4);
+const clear = (x, z) => inland(x, z) > 2 && !SOLIDS.some(b => { const [a, f] = from(b, x, z); return Math.abs(a) < b.len / 2 + 0.8 && Math.abs(f) < b.dep / 2 + 0.8; }) && !Object.values(STACKS).some(l => l.some(b => Math.hypot(b.x - x, b.z - z) < 3)) && !TREES.some(t => Math.hypot(t.x - x, t.z - z) < 1.3) && !PLOTS.some(p => Math.hypot(p.x - x, p.z - z) < 3.4);
 export function stations(areaId, n) {
   const all = made[areaId] ??= STATIONS[areaId]();
   for (let k = all.length, ring = 1, i = 0; k < n; i++) {
@@ -191,6 +193,31 @@ export function stations(areaId, n) {
     else if (ring > 14) { all.push({ ...s, tool: null }); k++; }
   }
   return all;
+}
+
+// ---- what the village has in store ------------------------------------------------------------
+/**
+ * Room for goods stacked along the shore, on the empty stretches of beach: { good: [{ x, z, yaw, len, dep }] },
+ * each a pile, in the order they are filled. `yaw` looks out to sea.
+ */
+export const STACKS = {};
+{
+  const shore = (a, deep) => { const c = Math.cos(a), s = Math.sin(a); let r = 90; while (inland(c * r, s * r) < deep) r -= 0.05; return [c * r, s * r]; };
+  // piles `len` wide and `dep` deep, a step apart, in `rows` one behind the other from `from` round to `to`
+  const line = (from, to, rows, len, dep, step) => {
+    const out = [];
+    for (let a = from, last = null; to > from ? a < to : a > to; a += Math.sign(to - from) * 0.002) {
+      const p = shore(a, 1.5 + dep * rows / 2);
+      if (last && Math.hypot(p[0] - last[0], p[1] - last[1]) < step) continue;
+      last = p;
+      const q = shore(a + 0.02, 1.5 + dep * rows / 2), yaw = Math.atan2(q[1] - p[1], -(q[0] - p[0])), k = out.length;
+      for (let i = 0; i < rows; i++) { const [x, z] = put({ x: p[0], z: p[1], yaw }, (rand(k + i * 40, 131) - 0.5) * 0.2, (i - (rows - 1) / 2) * dep); out.push({ x, z, yaw: yaw + (rand(k + i * 40, 132) - 0.5) * 0.1, len, dep }); }
+    }
+    return out;
+  };
+  STACKS.wood = [...line(-0.76, -0.49, 1, 3, 4, 3.3), ...line(1.35, 1.0, 1, 3, 4, 3.3)];      // along the front first
+  STACKS['smoked fish'] = line(-0.82, -1.07, 2, 1.8, 1.55, 2.05);
+  STACKS.nets = line(0.76, 0.64, 2, 1.55, 1.5, 1.85);
 }
 
 // ---- houses -------------------------------------------------------------------------------------
@@ -238,5 +265,19 @@ export const PLOTS = [];
   // whole groups at a time, a few round the island at once, and then what is left
   for (let i = 0; i < groups.length; i += 6) deal(Array.from({ length: 6 }, (_, k) => groups[(i + k) * 7 % groups.length]).filter(g => g && !g.done && (g.done = true)).map(g => g.own));
   deal(HAMLETS.map(h => [...groups.filter(g => !g.done && g.of === h).flatMap(g => g.own), ...rest.filter(p => p.of === h)]));
+  // and for a big village, small houses in what gaps are left: up the lower slopes, closer to their neighbours, away
+  // from anywhere people stand to work
+  const posts = AREAS.flatMap(a => stations(a.id, 112)), doors = PLOTS.map(p => put(p, 0, HOUSE.dep * p.size / 2 + 1.5));
+  for (let i = 0; i < 30000; i++) {
+    const x = -66 + rand(i, 71) * 132, z = -70 + rand(i, 72) * 140, y = heightAt(x, z);
+    if (y < 1.6 || y > 12.5 || taken.some(q => (q.x - x) ** 2 + (q.z - z) ** 2 < 6.2) || inland(x, z) < 4) continue;
+    const g = pathGap(x, z), n = pathBy(x, z), p = { x, z, kind: rand(i, 73) < 0.8 ? 'cottage' : 'hut', size: 0.72 + rand(i, 74) * 0.12, yaw: Math.atan2(n.x - x, n.z - z) + (rand(i, 75) - 0.5) * 0.9 }, [L, D] = half(p, 0);
+    if (g < D + 0.2 || g > 20 || Math.hypot(heightAt(x + 1, z) - heightAt(x - 1, z), heightAt(x, z + 1) - heightAt(x, z - 1)) > 1.5) continue;
+    if (PLACES.some(o => yardGap(o, x, z) < (o.area === 'site' ? 5 : D + 0.8)) || SOLIDS.some(b => Math.hypot(b.x - x, b.z - z) < Math.max(b.len, b.dep) / 2 + L + 0.5)) continue;
+    if (sitesOf('forest').some(w => { const [a, f] = from(w, x, z); return Math.abs(a) < 13 && f > -17.5 && f < 3; }) || posts.some(o => Math.hypot(o.x - x, o.z - z) < 3.2) || doors.some(([u, v]) => Math.hypot(u - x, v - z) < 3.05)) continue;
+    if (Object.values(STACKS).some(l => l.some(b => Math.hypot(b.x - x, b.z - z) < 4)) || TREES.some(t => { const [a, f] = from(p, t.x, t.z); return Math.abs(a) < L + 0.5 && Math.abs(f) < D + 0.5; })) continue;
+    if (!take(p, -0.7)) continue;
+    PLOTS.push(p); doors.push(put(p, 0, HOUSE.dep * p.size / 2 + 1.5));
+  }
   PLOTS.forEach((p, i) => { PLOTS[i] = { x: p.x, z: p.z, yaw: p.yaw, size: p.size, kind: p.kind }; });
 }

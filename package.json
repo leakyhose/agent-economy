@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "start": "node -e \"const p=require('node:path');const u=require('node:url');import(u.pathToFileURL(p.join(process.env.INIT_CWD||process.cwd(),'backend','src','server.mjs')).href)\"",
+    "setup": "npm --prefix backend install && npm --prefix web install && npm --prefix web run build && mkdir -p chain/target/deploy chain/target/idl && cp chain/prebuilt/chain.so chain/target/deploy/ && cp chain/prebuilt/chain.json chain/target/idl/",
     "web:install": "npm --prefix web install",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build"

@@ -39,6 +39,12 @@ function widest(texts) {
   ruler.font = `100px ${getComputedStyle(document.body).fontFamily}`;
   return Math.max(...[...new Set(texts)].map(t => ruler.measureText(t).width)) / 100;
 }
+/** Which round a place on the chart is nearest to. In an old village a point stands for several rounds. */
+function nearest(rounds, r) {
+  let a = 0, b = rounds.length - 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (rounds[m] <= r) a = m; else b = m; }
+  return r - rounds[a] <= rounds[b] - r ? a : b;
+}
 const LEAD = 18;                                            // from the end of a line to its label, in pixels
 
 export function Plot({ rounds, max, whole, columns, tick = String, gutter, marks = [], tip, ends, children, label }) {
@@ -51,7 +57,7 @@ export function Plot({ rounds, max, whole, columns, tick = String, gutter, marks
   const y = v => base - v / top * (base - TOP);
   const move = e => {
     const px = e.clientX - ref.current.getBoundingClientRect().left;
-    setAt(Math.min(n - 1, Math.max(0, Math.round((px - LEFT) / wide * (hi - lo) + lo - first))));
+    setAt(nearest(rounds, (px - LEFT) / wide * (hi - lo) + lo));
   };
   const key = e => {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
@@ -67,7 +73,7 @@ export function Plot({ rounds, max, whole, columns, tick = String, gutter, marks
     if (fits || back) edge = (back ? mx - wide : mx) - text;
     return { ...m, mx, at: fits ? mx + 6 : back ? mx - 6 : null, back };
   });
-  const here = i != null ? marks.filter(m => m.round === rounds[i]) : [];
+  const here = i != null ? marks.filter(m => m.round <= rounds[i] && (!i || m.round > rounds[i - 1])) : [];
   return <div className="plot" ref={ref} tabIndex="0" role="img" aria-label={label} onPointerMove={move} onPointerDown={move} onPointerLeave={() => setAt(null)} onKeyDown={key} onBlur={() => setAt(null)}>
     {w > 0 && h > 0 && <svg width={w} height={h}>
       {ticks.map(t => <g key={t}><line className={t ? 'grid' : 'axis'} x1={LEFT} x2={w - k} y1={y(t)} y2={y(t)} /><text x={LEFT - 10} y={y(t) + 0.35 * text} textAnchor="end">{tick(t)}</text></g>)}
@@ -110,11 +116,11 @@ export function Lines({ rounds, series, ...rest }) {
 /** Shares of a whole, a step for each round: one shape a series, however many rounds there are. */
 export function Stack({ rounds, series, total, ...rest }) {
   const sums = rounds.map((_, i) => { let at = 0; return series.map(s => [at, at += s.values[i]]); }), k = rounds.length - 1;
-  return <Plot rounds={rounds} max={total} columns gutter={widest(series.flatMap(s => s.values.map(String)))} {...rest}
-    ends={({ y, i }) => series.map((s, j) => ({ key: s.key, color: s.color, text: s.values[i], y: y((sums[k][j][0] + sums[k][j][1]) / 2) }))}>
+  return <Plot rounds={rounds} max={total} columns gutter={widest(series.flatMap(s => s.values.map(v => String(Math.round(v)))))} {...rest}
+    ends={({ y, i }) => series.map((s, j) => ({ key: s.key, color: s.color, text: Math.round(s.values[i]), y: y((sums[k][j][0] + sums[k][j][1]) / 2) }))}>
     {({ x, y }) => series.map((s, j) => {
       const line = x(2) - x(1) > 3 ? 1 : 0;                  // a rule between the shapes, until the steps are as fine as it is
-      const edge = side => rounds.flatMap((r, i) => [[x(r - 0.5), y(sums[i][j][side])], [x(r + 0.5), y(sums[i][j][side])]]);
+      const edge = side => rounds.flatMap((r, i) => [[x(i ? (rounds[i - 1] + r) / 2 : r - 0.5), y(sums[i][j][side])], [x(i < k ? (r + rounds[i + 1]) / 2 : r + 0.5), y(sums[i][j][side])]]);
       return <path key={s.key} stroke="var(--bg)" strokeWidth={line} d={`${path(edge(1))}${path(edge(0).reverse()).replace('M', 'L')}Z`} fill={s.color} fillOpacity=".66" />;
     })}
   </Plot>;

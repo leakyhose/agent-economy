@@ -56,7 +56,9 @@ RUN npm --prefix web run build \
  && cp chain/prebuilt/chain.json chain/target/idl/chain.json
 
 # No API key lives here: a visitor pastes one for their own run, or plays the free scripted
-# village. 400ms slots keep the validator to a fraction of a core; a run stops itself.
-ENV HOSTED=1 MANAGED_VALIDATOR=1 MAX_ROUNDS=100 KEEP_RUNS=3 MAX_GAMES=8 OPEN_BROWSER=0 AGENTS=30 PROVIDER=stub TICKS_PER_SLOT=64 NODE_ENV=production
+# village. A run on a key stops at MAX_ROUNDS; a scripted one goes on while its page is open. 200ms
+# slots let the chain keep up with a scripted village at top speed. Villages stop when free disk
+# falls under DISK_LOW_MB, because the validator's ledger grows for as long as anybody plays.
+ENV HOSTED=1 MANAGED_VALIDATOR=1 MAX_ROUNDS=100 KEEP_RUNS=3 MAX_GAMES=8 OPEN_BROWSER=0 AGENTS=30 PROVIDER=stub TICKS_PER_SLOT=32 DISK_LOW_MB=5000 NODE_ENV=production
 EXPOSE 8787
 CMD ["node", "backend/src/server.mjs"]

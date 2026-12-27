@@ -11,16 +11,18 @@ import { AREAS, MARKET, areaOf, stations, groundAt, put, PLOTS, HOUSE, ROOM } fr
 import { pathGap, stretch } from './land.js';
 import { trail, distance, dry, free, keepOut, hiddenFrom, setHomes } from './trail.js';
 import { startingPlaces } from './starts.js';
+import { standing } from './town.js';
 import { Things, lean, posture, tick, startClock, struck, hands, carry, layFish, setBoard, smoke, SWAP, clamp, span } from './work.js';
 
 const STROLLERS = 26;                                            // the title screen's company
 const GATHER = 14, SLOW = 14, FASTEST = 12;                      // getting up to speed and down from it, units a second squared; the quickest walk
 const EDGE = 0.8;                                                // seconds in hand before the next round
-const BRIEF = 3;                                                // a round shorter than this, in the crowd's seconds, is over before anybody has walked anywhere
+const BRIEF = 4.2;                                              // a round shorter than this, in the crowd's seconds, is over before anybody has walked anywhere
 // The island is a time-lapse of the village: a round takes about LIFE seconds to live through, and when the
 // village gets through one sooner everybody walks and works that many times faster, up to MOST.
-const LIFE = 6.6, MOST = 12, MOST_CALM = 2, HANDS = 6;           // HANDS: how much faster a gesture may go and still be seen
+const LIFE = 6.6, MOST = 6, MOST_CALM = 2, HANDS = 6;           // HANDS: how much faster a gesture may go and still be seen
 const STEP = 1 / 30, STEPS = 8, LONGEST = 0.055, DEAR = 5;                 // the crowd's time is taken in steps this long, this many a frame at most, each no longer than that; where a frame of it costs more than DEAR ms, in fewer
+const LATELY = 1000;                                             // then: how long ago somebody can have done a job, in real ms, and still be shown at it
 const STAY = 1800, ABROAD = 0.4;                                 // then: how long they stay at a place at least, in ms, and the share of them on the road at once
 const REACH = 0.8, WALL = 0.75;                                  // how far somebody at a place can be nudged from it; how near a middle comes to a wall
 const SQUEEZE = 0.82;                                            // how narrow a body goes to get by in a tight spot
@@ -75,13 +77,14 @@ export const crowd = {
   apply(s) {
     if (!s) return;                                    // server down: keep the last picture
     if (!s.agents?.length) { this.stroll(); return; }
-    // rounds only go back when it is another village; one late answer from the server is not that
-    this._late = s.round < this.round ? (this._late || 0) + 1 : 0;
-    if (this.strolling || s.agents.length !== this.blobs.size || this._late > 2) {
-      this.strolling = false; this.round = null; this.next = 0; this._late = 0; this.took = 0;
+    // a village is known by its ledger; an answer that is a few rounds behind the news is only late
+    const ledger = s.chain?.ledger, other = ledger !== this.ledger;
+    this._late = !other && s.round < this.round;
+    if (this.strolling || s.agents.length !== this.blobs.size || other) {
+      this.strolling = false; this.ledger = ledger; this.round = null; this.next = 0; this._late = false; this.took = 0;
       this.blobs.clear(); this.names.clear();
       for (const a of s.agents) { const b = newcomer(a.id, areaOf(a.job) || START, a.job); b.born = areaOf(bestAt(a.skills)) ?? AREAS[a.id % 3]; this.blobs.set(a.id, b); }
-      setHomes(this.homes = s.agents.reduce((n, a) => n + (a.houses || 0), 0));
+      this.settled(s);
       this.syncBlobs();
       this.gather();
       for (const b of this.blobs.values()) this.seat(b);
@@ -90,7 +93,7 @@ export const crowd = {
     if (s.paused || s.running === false) this.haste = this.near = this.legs = 1;
     else if (s.speed?.perMinute > 0) this.hurry(this.took = 60000 / s.speed.perMinute);
     else if (s.round > 0) this.hurry(s.roundMs);
-    setHomes(this.homes = s.agents.reduce((n, a) => n + (a.houses || 0), 0));
+    this.settled(s);
     this.over = s.running === false;                   // the run has ended: nobody is at work any more
     setPopulation(s.agents.length);
     if (!this._late) this.settle(s.round);             // before anybody's work is read: that is the new round's
@@ -104,9 +107,12 @@ export const crowd = {
       // A villager whose own news we already hold, shown or still waiting for its slot, is
       // left alone. Without this the poll lands in the middle of a staggered burst and sets
       // the whole village at once: the very lump the stagger is breaking up.
-      if (!owns(a.id) && !this._late) { if (areaOf(a.activity)) this.assign(b, a.activity); else b.busy = false; }
+      if (!owns(a.id) && !this._late) { if (areaOf(a.activity)) this.told(b, a.activity); else b.busy = false; }
     }
   },
+
+  /** The plots with a house on them are walked round. */
+  settled(s) { const { lived, bank } = standing(s); setHomes(this.homes = Math.min(PLOTS.length, lived + bank), this.scenery?.town.homes); },
 
   /** A round takes `ms` now: how fast the island has to go by for everybody to keep up with it, and whether they can. */
   hurry(ms) {
@@ -206,6 +212,19 @@ export const crowd = {
     b.x = b.nx = b.wx = p.x; b.z = b.nz = b.wz = p.z; b.yaw = p.yaw; b.y = groundAt(p.x, p.z); b.grip = p.tool && p.tool !== 'trade' ? 1 : 0;
     startClock(b, p.tool); b.clock = b.own * 6;
   },
+  /** They have taken this job on. In a hurry it is one of several in a second, and they are shown at what they mostly do. */
+  told(b, task) {
+    const now = performance.now(), d = b.did[task] ??= { at: -1e9, much: 0 };
+    d.much = d.much * Math.exp((d.at - now) / LATELY) + 1; d.at = now;
+    this.assign(b, this.brief ? this.mostly(b, now) : task);
+  },
+  /** While they still do the job they are at, that one; when it is a second since they last did, the one they have done most of since. */
+  mostly(b, now) {
+    if (b.job !== START && now - (b.did[b.task]?.at ?? -1e9) < LATELY) return b.task;
+    let best = b.task, most = 0;
+    for (const task in b.did) { const d = b.did[task], much = d.much * Math.exp((d.at - now) / LATELY); if (now - d.at < LATELY && much > most) { most = much; best = task; } }
+    return best;
+  },
   /** This is their work now. */
   assign(b, task) {
     const area = areaOf(task);
@@ -217,7 +236,7 @@ export const crowd = {
     this.move(b);
   },
   // When rounds go by faster than anybody can walk, a villager finishes the walk they are on and stays at a
-  // place a moment before the next: the last thing they decided is where they go then. No more than so many of
+  // place a moment before the next: what they mostly do by then is where they go. No more than so many of
   // the village are on the road at once, or the piers would choke, and whoever has waited longest goes next.
   free(b) { return !this.brief || b.job === START || this.turn === b; },
   whoseTurn(now) {
@@ -237,7 +256,7 @@ export const crowd = {
   /** One villager's own decision has landed: this is the only thing that puts them to work. */
   onAct(act) {
     const b = this.blobs.get(act.id);
-    if (b && act.task) this.assign(b, act.task);
+    if (b && act.task) this.told(b, act.task);
   },
   /** A round settled: everybody's shift is over until they have made up their mind about the next. */
   settle(round) {
@@ -593,7 +612,7 @@ export const crowd = {
       b.restless = now + 25000 + Math.random() * 40000;
       const a = AREAS[Math.floor(Math.random() * AREAS.length)]; this.assign(b, a.tasks[Math.floor(Math.random() * a.tasks.length)]);
     }
-    if (b.then && this.free(b)) { this.assign(b, b.then); this.turn = null; }
+    if (b.then && this.free(b)) { this.assign(b, this.brief ? this.mostly(b, performance.now()) : b.then); this.turn = null; }
     if (d && !d.over && (now > d.by && d.t < 0 || d.mate.deal?.mate !== b)) d.over = true;     // the other never came
     if (d && d.over) { this.endDeal(b); b.leave = now + b.own * 350; }                          // done: back to work with it
     const goal = b.deal ? b.deal.post : b.st;
@@ -672,7 +691,7 @@ export const crowd = {
 const quickest = b => FASTEST - 2.5 * b.weak;
 const bestAt = skills => skills && Object.keys(skills).reduce((a, k) => skills[k] > skills[a] ? k : a);
 function newcomer(id, job, task) {
-  return { id, job, wear: job, born: job, tint: [-1, 0, 0], task: job.tasks.includes(task) ? task : job.tasks[id % job.tasks.length] ?? null, then: null, stay: 0,
+  return { id, job, wear: job, born: job, tint: [-1, 0, 0], task: job.tasks.includes(task) ? task : job.tasks[id % job.tasks.length] ?? null, then: null, did: {}, stay: 0,
            nx: 0, nz: 0, ox: 0, oz: 0, wx: 0, wz: 0, gx: 0, gz: 0, r: 1, m: 1, slim: 1, press: false, jam: 0, way: 0, tries: 0, ghost: 0, face: 0, busy: false, mood: HAPPY, weak: 0, low: 0, own: rand(id, 33), pace: 7.4 + rand(id, 34) * 2, ...bodyOf(id),
            x: undefined, z: undefined, y: 0, yaw: 0, turn: 0, off0: 0, dx: 0, dz: 1, v: 0, go: 8, cap: 99, want: 0, sw: 0, swv: 0, off: 0, wide: 1, s: 0, stride: rand(id, 35) * 6,
            st: null, goal: null, here: null, leave: 0, went: -9, path: null, deal: null, use: null, grip: 0, clock: 0, hit: -1, landing: false, caught: false,

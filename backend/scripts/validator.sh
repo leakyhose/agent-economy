@@ -38,6 +38,8 @@ PROGRAM_ID=$(python3 -c "import json;print(json.load(open('chain/target/idl/chai
 # The village's own key is where genesis puts its SOL (--mint), so there is no airdrop to wait for.
 WALLET=$(solana-keygen pubkey ~/.config/solana/id.json)
 # VALIDATOR_VERBOSE=1 prints the validator's own log instead of running quiet: for a host where it won't start
+# Its own log beside the ledger is 7 MB a minute at the default level, for as long as it runs: warnings are enough.
+export RUST_LOG=${RUST_LOG:-warn}
 solana-test-validator --reset $([ -n "${VALIDATOR_VERBOSE:-}" ] && echo --log || echo --quiet) --limit-ledger-size 10000 --mint "$WALLET" \
   --bpf-program "$PROGRAM_ID" "${PROGRAM_SO:-chain/target/deploy/chain.so}" \
   --ledger "$LEDGER_DIR" --rpc-port "$RPC_PORT" --bind-address 127.0.0.1 \

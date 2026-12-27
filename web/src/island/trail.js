@@ -1,12 +1,12 @@
 // The line one villager walks: layout's route() from where they are to where they are going, taken
 // round whatever is built in the way and rounded off. Worked out once a trip, then only read.
 import { route, heightAt } from './land.js';
-import { groundAt, SOLIDS, BUILDINGS, PLOTS, HOUSE, TREES } from './layout.js';
+import { groundAt, SOLIDS, BUILDINGS, PLOTS, HOUSE, FLOOR, TREES, STACKS } from './layout.js';
 
 // Everything solid, by the square it stands in, so that only what is near is ever asked about. A plot
 // counts once there is a house on it.
 const CELL = 8, GRID = new Map();
-let homes = 0;
+let homes = 0, high = null;
 const cell = (x, z) => Math.round(x / CELL) * 1000 + Math.round(z / CELL);
 const solid = (p, len = p.len, dep = p.dep, plot = -1) => {
   const o = { p, c: Math.cos(p.yaw), s: Math.sin(p.yaw), w: len / 2, d: dep / 2, plot }, r = Math.hypot(o.w, o.d) + 2;
@@ -15,10 +15,11 @@ const solid = (p, len = p.len, dep = p.dep, plot = -1) => {
   }
 };
 for (const p of SOLIDS) solid(p);
+for (const l of Object.values(STACKS)) for (const p of l) solid(p);
 for (const t of TREES) solid({ x: t.x, z: t.z, yaw: 0 }, 0.3, 0.3);
 PLOTS.forEach((p, i) => solid(p, HOUSE.len * p.size, HOUSE.dep * p.size, i));
-/** How many of the plots have a house on them. */
-export const setHomes = n => { if (n !== homes) { homes = n; OPEN.fill(0); } };
+/** How many of the plots have a house on them, and how many homes high each is. */
+export const setHomes = (n, up = null) => { high = up; if (n !== homes) { homes = n; OPEN.fill(0); } };
 const NEAR = 0.8;                                               // a body's room
 export const dry = (x, z) => groundAt(x, z) > 0.55;
 /** Is (x, z) clear of everything built? */
@@ -173,7 +174,7 @@ export function hiddenFrom(x, y, z, theta, phi) {
     return false;
   };
   for (const b of BUILDINGS) if (box(b, b.len / 2 + 0.6, b.dep / 2 + 0.6, (b.h + b.ridge) / 2)) return true;
-  for (let i = Math.min(homes, PLOTS.length) - 1; i >= 0; i--) if (box(PLOTS[i], HOUSE.len / 2 + 0.6, HOUSE.dep / 2 + 0.6, (HOUSE.h + HOUSE.ridge) / 2)) return true;
+  for (let i = Math.min(homes, PLOTS.length) - 1; i >= 0; i--) if (box(PLOTS[i], HOUSE.len / 2 + 0.6, HOUSE.dep / 2 + 0.6, (HOUSE.h + HOUSE.ridge) / 2 + FLOOR * Math.max(0, (high?.[i] ?? 1) - 1))) return true;
   // a tree is a bare trunk, which hides nobody, and a round crown over it
   const out = Math.sin(phi), up = Math.cos(phi);
   for (const t of TREES) {

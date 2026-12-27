@@ -843,7 +843,7 @@
         },
         {
           "name": "round",
-          "type": "u16"
+          "type": "u32"
         }
       ]
     }
@@ -1375,7 +1375,11 @@
           },
           {
             "name": "num_agents",
-            "type": "u32"
+            "type": "u16"
+          },
+          {
+            "name": "next_seq",
+            "type": "u16"
           },
           {
             "name": "round",
@@ -1501,11 +1505,7 @@
           },
           {
             "name": "clock",
-            "type": "u16"
-          },
-          {
-            "name": "next_seq",
-            "type": "u16"
+            "type": "u32"
           },
           {
             "name": "bank",

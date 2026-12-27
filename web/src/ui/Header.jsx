@@ -32,7 +32,7 @@ function Speed({ speed, offline }) {
 export default function Header({ s, view, onView, offline, onMenu, onSettings }) {
   const [events, setEvents] = useState(false);
   const live = s.running, held = s.paused || s.pausing;
-  const total = s.hosted && s.maxRounds < 10_000 ? ` of ${s.maxRounds}` : '';        // a cap nobody will reach is not worth a mention
+  const total = s.hosted && s.maxRounds ? ` of ${s.maxRounds}` : '';        // a scripted village has no last round
   // While it runs, the round being played: the last to settle is the one before it.
   const last = s.hosted && s.maxRounds || Infinity, at = Math.min(s.round + 1, last);
   const close = useCallback(() => setEvents(false), []);

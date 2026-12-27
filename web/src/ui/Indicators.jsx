@@ -35,8 +35,8 @@ const opening = s => ({ prices: Object.values(s.prices ?? {}), debt: s.bank?.deb
 
 // All of it, the work too, is the last settled round, as the charts are. The island has the live counts.
 export default memo(function Indicators({ s, charted, onChart }) {
-  const h = s.history, last = h.at(-1) ?? opening(s), b = basis(h, s.policy);
+  const h = s.life ?? s.history, last = h.at(-1) ?? opening(s), b = basis(s.history, s.policy);
   const rows = list => list.map(m => ({ m, values: h.map(m.of), now: show(m, m.of(last)), change: b ? change(m, m.of(last), b.of(m)) : '' }));
   return <div className="indicators">{[['Indicator', INDICATORS], ['Work', workIn(h)]].map(([head, list]) =>
     <Table key={head} head={head} rows={rows(list)} since={b?.round} charted={charted} onChart={onChart} />)}</div>;
-}, (a, b) => a.s.round === b.s.round && a.s.history.length === b.s.history.length && a.s.policy?.length === b.s.policy?.length && a.charted === b.charted);
+}, (a, b) => a.s.round === b.s.round && a.s.policy?.length === b.s.policy?.length && a.charted === b.charted);

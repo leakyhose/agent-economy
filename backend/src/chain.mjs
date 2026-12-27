@@ -6,6 +6,8 @@ import {
   TransactionInstruction, sendAndConfirmTransaction,
 } from '@solana/web3.js';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { CFG, ROOT } from './config.mjs';
 
@@ -57,6 +59,30 @@ const CLUSTER = /devnet/.test(CFG.RPC) ? 'devnet'
 export const explorer = (kind, id) =>
   `https://explorer.solana.com/${kind}/${id}${CLUSTER ? `?cluster=${CLUSTER}` : ''}`;
 export const IS_PUBLIC = CLUSTER === 'devnet' || CLUSTER === 'testnet' || CLUSTER === null;
+
+// Straight to a validator on this machine, several calls to a message: it takes them in the order they are
+// written. Node's own http, on a line that stays open: web3.js checks every account it reads against a schema,
+// and `fetch` is a stream or two an answer, which at a hundred messages a second is a good part of a round.
+const lines = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
+export async function rpc(url, calls) {
+  const body = JSON.stringify(calls.map(([method, params], id) => ({ jsonrpc: '2.0', id, method, params })));
+  const ask = () => new Promise((done, fail) => {
+    const { protocol } = new URL(url), req = (protocol === 'https:' ? https : http).request(url, { method: 'POST', agent: lines[protocol], timeout: 10_000, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, res => {
+      const got = [];
+      res.on('data', d => got.push(d)); res.on('error', fail);
+      res.on('end', () => { const text = Buffer.concat(got).toString(); try { done(JSON.parse(text)); } catch { fail(new Error(`the validator answered ${res.statusCode}: ${text.slice(0, 100)}`)); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('the validator did not answer in 10s')));
+    req.on('error', e => fail(Object.assign(e, { stale: req.reusedSocket && e.code === 'ECONNRESET' })));
+    req.end(body);
+  });
+  // a line the validator has hung up since is dialled again; whatever it did hear, it hears twice and does once
+  const out = (await ask().catch(e => { if (e.stale) return ask(); throw e; }));
+  if (!Array.isArray(out)) throw new Error(out?.error?.message ?? 'the validator gave no answer');
+  const bad = out.find(o => o.error);
+  if (bad) throw new Error(bad.error.message);
+  return out.sort((a, b) => a.id - b.id).map(o => o.result);
+}
 
 export async function connectChain() {
   const conn = new Connection(CFG.RPC, 'confirmed');
@@ -456,7 +482,7 @@ export async function connectChain() {
   const clear = (good, bids, asks) => run(clearIx(good, bids, asks));
 
   // ---- the bank ---------------------------------------------------------------
-  // termSlots: one of allowedTerms(L.terms); used only when opening a loan (a top-up keeps
+  // termSlots: 1 to maxTermUnits × termUnitSlots; used only when opening a loan (a top-up keeps
   // its due slot, so any value is accepted then; an overdue loan can't be topped up).
   // collateral: N_GOODS counts to add to the pledge, food must be 0.
   function borrowIx(agent, amount, termSlots, collateral) {
@@ -510,9 +536,9 @@ export async function connectChain() {
   const payDividend = () => run(dividendIx(), { signers: [keeper] });
   // Its place in line, and the round it is (ahead.mjs): opens every transaction of a village that runs ahead.
   function turnIx(seq, round) {
-    const d = Buffer.alloc(12);
+    const d = Buffer.alloc(14);
     DISC.turn.copy(d, 0);
-    d.writeUInt16LE(seq, 8); d.writeUInt16LE(round, 10);
+    d.writeUInt16LE(seq, 8); d.writeUInt32LE(round, 10);
     return new TransactionInstruction({ programId: PROGRAM_ID, data: d, keys: writeKeys() });
   }
 
@@ -525,8 +551,11 @@ export async function connectChain() {
   async function fetch() {
     const keys = [ledger.publicKey];
     if (local && agentsHere) keys.push(mint, ...Array.from({ length: agentsHere }, (_, a) => purseOf(a).pubkey));
-    const [{ context, value: [acct, coin, ...held] }, ...more] = await Promise.all(Array.from({ length: Math.ceil(keys.length / 100) }, (_, k) =>
-      conn.getMultipleAccountsInfoAndContext(keys.slice(k * 100, k * 100 + 100), local ? 'processed' : 'confirmed')));
+    const parts = Array.from({ length: Math.ceil(keys.length / 100) }, (_, k) => keys.slice(k * 100, k * 100 + 100));
+    const [{ context, value: [acct, coin, ...held] }, ...more] = local
+      ? (await rpc(CFG.RPC, parts.map(p => ['getMultipleAccounts', [p.map(k => k.toBase58()), { commitment: 'processed', encoding: 'base64' }]])))
+        .map(({ context, value }) => ({ context, value: value.map(v => v && { data: Buffer.from(v.data[0], 'base64') }) }))
+      : await Promise.all(parts.map(p => conn.getMultipleAccountsInfoAndContext(p, 'confirmed')));
     for (const m of more) held.push(...m.value);
     const b = acct.data, now = context.slot;
     const u64 = o => Number(b.readBigUInt64LE(8 + o));
@@ -539,7 +568,7 @@ export async function connectChain() {
       locked: G.map(g => u32(o + 28 + g * 4)),
       debt: u64(o + 48), principal: u64(o + 56), dueSlot: u32(o + 64), accruedSlot: u32(o + 68),
     });
-    const n = u32(32);
+    const n = u16(32);
     const books = {
       startMoney: u64(96), bankSeed: u64(104), minted: u64(112), principalRepaid: u64(120),
       interestIncome: u64(128), penalties: u64(136), recovered: u64(144), writtenOff: u64(152),
@@ -550,14 +579,13 @@ export async function connectChain() {
     const terms = { equityFloor: u64(248), ratePeriodSlots: u64(256), termUnitSlots: u64(264),
                     ltvBps: u16(272), rateBps: u16(274), penaltyBps: u16(276), kappaBps: u16(278),
                     marginBps: u16(280), maxTermUnits: u16(282) };
-    terms.allowedTerms = allowedTerms(terms);
     const bank = slot(288);
     const debtTotal = u64(88);
     const inventory = bankBook.reduce((t, v) => t + v, 0);
     const equity = bank.cash + inventory - books.badDebt;
     const capitalRequired = Math.floor(debtTotal * terms.kappaBps / 10_000) + terms.equityFloor;
     const out = {
-      numAgents: n, round: u32(36), clock: u16(284), nextSeq: u16(286),
+      numAgents: n, round: u32(36), clock: u32(284), nextSeq: u16(34),
       lastPrice: G.map(g => u64(40 + g * 8)),
       supply: u64(80), debtTotal, badDebt: books.badDebt,
       books, terms, bank, bankBook, inventory,
@@ -601,9 +629,6 @@ export async function connectChain() {
 
 // Value of a slot's pledged goods at the given prices (cents).
 export const lockedValue = (s, prices) => s.locked.reduce((v, q, g) => v + q * prices[g], 0);
-
-// The loan terms a borrower may pick, in slots: 1..maxTermUnits × termUnitSlots.
-export const allowedTerms = terms => Array.from({ length: terms.maxTermUnits }, (_, k) => (k + 1) * terms.termUnitSlots);
 
 // A slot's debt at `nowSlot`: the stored debt plus simple interest on the principal since
 // accruedSlot, rateBps per ratePeriodSlots, rounded down — exactly what the program adds

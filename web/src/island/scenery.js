@@ -1,11 +1,13 @@
 // Everything on the island that is not a villager: green land and pale beaches in a lagoon, timber
 // harbours, small houses, woods, in plain solid shapes under a mild sun. No two houses or trees are the
-// same, so they are not instanced: all the houses are one mesh, drawn as far as the last one built, and
-// all the trees but those being cut another. Shadows are drawn once and kept.
+// same, so they are not instanced: all the houses are one mesh, raised as they are built (town.js), and
+// all the trees but those being cut another. Shadows are drawn once and kept until something is built or moved.
 import * as THREE from 'three';
 import { SEA, SPAN, N, TABLE, WAYS, PIERS, QUAYS, inland } from './land.js';
 import { rand } from './blob.js';
-import { YARDS, COUNTERS, BENCHES, RACKS, FRAMES, BUILDINGS, BOATS, TREES, WORKED, SHRUBS, PLOTS, HOUSE, groundAt, yardGap, put } from './layout.js';
+import { buildTown, raise } from './town.js';
+import { buildStores } from './stores.js';
+import { YARDS, COUNTERS, BENCHES, RACKS, FRAMES, BUILDINGS, BOATS, TREES, WORKED, SHRUBS, PLOTS, HOUSE, FLOOR, HIGHEST, groundAt, yardGap, put } from './layout.js';
 
 /** What the things villagers handle are painted, so that what they carry matches what stands about. */
 export const PAINT = { plank: 0xdcae6c, timber: 0xb9854c, log: 0x8a5a36, leaf: 0x4d9a45, net: 0xe6d3a1, fish: 0x9cc0d4, smoked: 0xb0672c, metal: 0xc3ced6 };
@@ -160,10 +162,11 @@ function sea(time) {
 // colour of its instance as well (a roof's or a tree's own shade); the rest is the same on all of them.
 class Model {
   pos = []; nor = []; col = []; tint = []; own = 0;
+  home = null; plot = 0; eaves = Infinity; floor = 0;          // for a house on a plot (town.js): what is as high as the eaves goes up with the roof, and what belongs to an upper floor
   face(tone, ...p) {                                           // a flat convex polygon, anticlockwise from outside
     const c = new THREE.Color(tone), [a, b, d] = p, u = b.map((v, i) => v - a[i]), v = d.map((w, i) => w - a[i]);
     const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], len = Math.hypot(...n) || 1;
-    for (let i = 1; i < p.length - 1; i++) for (const q of [p[0], p[i], p[i + 1]]) { this.pos.push(...q); this.nor.push(n[0] / len, n[1] / len, n[2] / len); this.col.push(c.r, c.g, c.b); this.tint.push(this.own); }
+    for (let i = 1; i < p.length - 1; i++) for (const q of [p[0], p[i], p[i + 1]]) { this.pos.push(...q); this.nor.push(n[0] / len, n[1] / len, n[2] / len); this.col.push(c.r, c.g, c.b); this.tint.push(this.own); this.home?.push(this.plot, q[1] >= this.eaves - 1e-4 ? 1 : 0, this.floor); }
   }
   /** A box `len` across, from `y0` to `y1`, `dep` forward, about a point of `t` ({ x, z, yaw }). */
   box(t, across, forward, len, dep, y0, y1, tone) {
@@ -196,9 +199,10 @@ class Model {
     this.own = 0;
   }
   /** One part of a house: four walls and a pitched roof, `len` along its ridge and `dep` across it, about a point of `t`. `lower` drops one eave, for a lean-to. */
-  wing(t, a, f, { len, dep, h, rise, turn = 0, wall, roof, over = 0.22, hip = 0, y = 0, foot = 2.5, up = 0 }) {
+  wing(t, a, f, { len, dep, h, rise, turn = 0, wall, roof, over = 0.22, hip = 0, y = 0, foot = 2.5, up = 0, tops = true }) {
     const [x, z] = put(t, a, f), at = { x, z, yaw: t.yaw + turn }, L = len / 2, D = dep / 2, top = up + h + rise, E = L - hip * L * 0.75, P = (u, v, w) => { const [px, pz] = put(at, u, v); return [px, y + w, pz]; };
     if (!up) this.box(at, 0, 0, len + 0.12, dep + 0.12, y - foot, y + 0.14, TONE.stone);
+    if (tops) this.eaves = y + up + h - over * rise / D;         // homes may be put in under this roof
     const c = [[-L, D], [L, D], [L, -D], [-L, -D]];
     c.forEach(([u, v], i) => { const [p, q] = c[(i + 1) % 4]; this.face(wall, P(u, v, up), P(p, q, up), P(p, q, up + h), P(u, v, up + h)); });
     if (!hip) for (const s of [1, -1]) this.face(wall, P(s * L, s * D, up + h), P(s * L, -s * D, up + h), P(s * L, 0, top));
@@ -210,18 +214,24 @@ class Model {
       if (hip) { this.face(roof, lift(end[0]), lift(end[1]), lift(tip)); this.face(roof, end[0], end[1], lift(end[1]), lift(end[0])); }
       else { this.face(roof, end[0], tip, lift(tip), lift(end[0])); this.face(roof, tip, end[1], lift(end[1]), lift(tip)); }
     }
-    return { at, L, D, y, up };
+    const eaves = this.eaves; this.eaves = Infinity;
+    return { at, L, D, y, up, tops, eaves };
   }
   /** A door or a window in a wing: on its long side (`side` 1 the front, -1 the back) or its end ('r', 'l'), `u` along that wall. */
-  hole({ at, L, D, y, up }, side, u, w, u0, u1, tone) {
+  hole({ at, L, D, y, up, tops }, side, u, w, u0, u1, tone) {
     const long = side === 1 || side === -1, s = side === 1 || side === 'r' ? 1 : -1, P = (v, h, out) => { const [x, z] = long ? put(at, v, s * (D + out)) : put(at, s * (L + out), v); return [x, y + up + h, z]; };
     const quad = (m, out, c) => { const a = (long ? s : -s) * (w / 2 + m), q = [P(u - a, u0 - m, out), P(u + a, u0 - m, out), P(u + a, u1 + m, out), P(u - a, u1 + m, out)]; this.face(c, ...q); };
     if (tone === TONE.pane) quad(0.07, 0.02, TONE.sill);
     quad(0, 0.035, tone);
+    if (!this.home || !tops) return;
+    if (tone !== TONE.pane) { w = 0.46; u0 = 0.75; u1 = 1.28; }   // over a door, a window
+    for (this.floor = 1; this.floor < HIGHEST; this.floor++) { u0 += FLOOR; u1 += FLOOR; quad(0.07, 0.02, TONE.sill); quad(0, 0.035, TONE.pane); }
+    this.floor = 0;
   }
   solid() {
     const g = new THREE.BufferGeometry();
     for (const [k, v, n] of [['position', this.pos, 3], ['normal', this.nor, 3], ['color', this.col, 3], ['aOwn', this.tint, 1]]) g.setAttribute(k, new THREE.Float32BufferAttribute(v, n));
+    if (this.home) g.setAttribute('aHome', new THREE.Float32BufferAttribute(this.home, 3));
     return g;
   }
 }
@@ -255,6 +265,22 @@ const WARES = {
   net: m => {
     m.box(HOME, 0, 0, 0.78, 0.72, 0, 0.07, 0xb99f6c);
     for (let i = 0; i < 5; i++) { m.box(HOME, -0.36 + i * 0.18, 0, 0.05, 0.8, 0.05, 0.12, PAINT.net); m.box(HOME, 0, -0.34 + i * 0.17, 0.86, 0.05, 0.05, 0.12, PAINT.net); }
+  },
+};
+// The same goods as they are stored: a longer log, an open tray of smoked fish, a net folded small.
+const STORED = {
+  wood: m => {
+    const R = 0.34, L = 1.45, ring = x => Array.from({ length: 8 }, (_, i) => [x, R + Math.cos(i / 8 * 6.283) * R, Math.sin(i / 8 * 6.283) * R]), a = ring(L), b = ring(-L);
+    m.own = 1; a.forEach((p, i) => { const j = (i + 1) % 8; m.face(PAINT.log, b[i], b[j], a[j], p); }); m.face(PAINT.plank, ...a); m.face(PAINT.plank, ...[...b].reverse());
+  },
+  'smoked fish': m => {
+    m.own = 1; m.box(HOME, 0, 0, 1.7, 1.3, 0, 0.12, PAINT.timber);
+    for (const s of [-1, 1]) { m.box(HOME, 0, s * 0.62, 1.7, 0.08, 0.12, 0.33, PAINT.plank); m.box(HOME, s * 0.82, 0, 0.08, 1.16, 0.12, 0.33, PAINT.plank); }
+    for (let i = 0; i < 5; i++) { const x = -0.6 + i * 0.3, z = i % 2 ? 0.05 : -0.05, q = [[x - 0.12, 0.27, z], [x, 0.27, z + 0.5], [x + 0.12, 0.27, z], [x + 0.03, 0.27, z - 0.36], [x + 0.13, 0.27, z - 0.52], [x - 0.13, 0.27, z - 0.52], [x - 0.03, 0.27, z - 0.36]]; m.face(PAINT.smoked, q[0], q[1], [x, 0.36, z]); m.face(PAINT.smoked, q[1], q[2], [x, 0.36, z]); m.face(0x96592a, q[2], q[3], q[6], q[0]); m.face(PAINT.smoked, q[3], q[4], q[5], q[6]); }
+  },
+  nets: m => {
+    m.own = 1; m.box(HOME, 0, 0, 1.3, 1.24, 0, 0.17, 0xb99f6c);
+    for (let i = 0; i < 5; i++) { m.box(HOME, -0.52 + i * 0.26, 0, 0.07, 1.28, 0.02, 0.2, PAINT.net); m.box(HOME, 0, -0.5 + i * 0.25, 1.34, 0.07, 0.02, 0.2, PAINT.net); }
   },
 };
 // Where the k-th thing of a pile lies: [along the counter, up, turned].
@@ -327,7 +353,7 @@ function dwelling(m, p, k) {
   const r = i => rand(k, 100 + i), W = HOUSE.len * p.size, D = HOUSE.dep * p.size, y = groundAt(p.x, p.z), s = r(0) < 0.5 ? 1 : -1, one = (l, i) => l[Math.floor(r(i) * l.length)];
   const wall = one(WALLS, 1), roof = p.kind === 'hut' ? 0xb09a68 : one(ROOFS, 2), H = 1.6 + r(3) * 0.45, of = { wall, roof, y };
   const door = (w, side, u, h = 1.35) => m.hole(w, side, u, 0.68, 0.1, h, r(4) < 0.6 ? TONE.door : 0x55665f), glass = (w, side, u, up = 0.75, size = 0.46) => m.hole(w, side, u, size, up, up + size * 1.15, TONE.pane);
-  const chimney = (a, f, top) => { m.box(p, a, f, 0.46, 0.46, y + 1, y + top, TONE.stone); m.box(p, a, f, 0.56, 0.56, y + top, y + top + 0.12, TONE.crag); };
+  const chimney = (a, f, top) => { m.eaves = y + 1.5; m.box(p, a, f, 0.46, 0.46, y + 1, y + top, TONE.stone); m.box(p, a, f, 0.56, 0.56, y + top, y + top + 0.12, TONE.crag); m.eaves = Infinity; };
   const step = (a, f) => { for (let i = 0; i < 3; i++) { const u = a + (r(10 + i) - 0.5) * 0.3, v = f + 0.35 + i * 0.5, g = groundAt(...put(p, u, v)); m.box(p, u, v, 0.5, 0.32, g - 0.4, g + 0.05, TONE.slab); } };
   // things about the yard, each within the plot
   const logs = (a, f, n = 4) => { for (let i = 0; i < n; i++) for (let j = 0; j < 2; j++) m.box(p, a + (i - (n - 1) / 2) * 0.24, f, 0.2, 0.7, y + j * 0.2 - (j ? 0 : 0.3), y + 0.18 + j * 0.2, (i + j) % 2 ? PAINT.log : PAINT.timber); };
@@ -345,7 +371,7 @@ function dwelling(m, p, k) {
     chimney(-s * W * 0.2, f, H + 1.55);
     garden(-s * W * 0.27, D / 2 - 0.47, W * 0.36, 0.62); if (r(17) < 0.7) fence(-s * W * 0.48, -s * W * 0.06, edge);
   } else if (p.kind === 'leanto') {
-    const main = W * 0.68, a = -s * (W - main) / 2, dep = D * (0.8 + r(6) * 0.2), f = (dep - D) / 2, w = m.wing(p, a, f, { ...of, len: main, dep, h: H + 0.15, rise: 1.05 + r(7) * 0.35 }), side = W - main, b = s * (W / 2 - side / 2), v = m.wing(p, b - s * 0.1, f - dep * 0.08, { ...of, wall: r(18) < 0.5 ? 0x94785a : wall, len: side + 0.2, dep: dep * 0.74, h: H * 0.62, rise: 0.5, over: 0.14 });
+    const main = W * 0.68, a = -s * (W - main) / 2, dep = D * (0.8 + r(6) * 0.2), f = (dep - D) / 2, w = m.wing(p, a, f, { ...of, len: main, dep, h: H + 0.15, rise: 1.05 + r(7) * 0.35 }), side = W - main, b = s * (W / 2 - side / 2), v = m.wing(p, b - s * 0.1, f - dep * 0.08, { ...of, wall: r(18) < 0.5 ? 0x94785a : wall, len: side + 0.2, dep: dep * 0.74, h: H * 0.62, rise: 0.5, over: 0.14, tops: false });
     door(w, 1, s * main * 0.1, 1.35); step(a + s * main * 0.1, dep / 2 + f); glass(w, 1, -s * main * 0.32); glass(w, -1, 0); glass(w, s > 0 ? 'l' : 'r', 0); m.hole(v, 1, 0, 0.6, 0.1, 0.92, TONE.pile);
     if (r(16) < 0.5) chimney(a - s * main * 0.2, f - dep * 0.2, H + 1.75);
     if (r(19) < 0.7) logs(b, D / 2 - 0.42, 3);
@@ -355,7 +381,7 @@ function dwelling(m, p, k) {
     chimney(-s * W * 0.3, f, H + 1.6);
     if (r(17) < 0.5) garden(-s * W * 0.33, D / 2 - 0.42, W * 0.26, 0.6); else fence(-s * W * 0.48, -s * W * 0.24, D / 2 - 0.12);
   } else {                                                      // an upper floor, boarded, a hand wider than the one below it; its gable to the road or not
-    const len = D * 0.94, dep = W * 0.74, a = -s * (W - dep) / 2 + s * 0.12, low = m.wing(p, a, -0.08, { ...of, len: len - 0.24, dep: dep - 0.24, turn: Math.PI / 2, h: 1.5, rise: 0.2, over: 0, wall: r(20) < 0.6 ? 0xb3aa9b : wall }), w = m.wing(p, a, -0.08, { ...of, len, dep, turn: Math.PI / 2, up: 1.5, h: 1.25, rise: 1.15 + r(7) * 0.35, wall: r(20) < 0.6 ? wall : 0x94785a });
+    const len = D * 0.94, dep = W * 0.74, a = -s * (W - dep) / 2 + s * 0.12, low = m.wing(p, a, -0.08, { ...of, len: len - 0.24, dep: dep - 0.24, turn: Math.PI / 2, h: 1.5, rise: 0.2, over: 0, tops: false, wall: r(20) < 0.6 ? 0xb3aa9b : wall }), w = m.wing(p, a, -0.08, { ...of, len, dep, turn: Math.PI / 2, up: 1.5, h: 1.25, rise: 1.15 + r(7) * 0.35, wall: r(20) < 0.6 ? wall : 0x94785a });
     door(low, 'l', 0.3 * s, 1.3); step(a + 0.3 * s, D / 2 - 0.12); glass(low, 'l', -0.6 * s, 0.7, 0.4); glass(w, 'l', 0.45, 0.4); glass(w, 'l', -0.45, 0.4); glass(w, 'r', 0, 0.4); glass(w, 1, 0, 0.4); glass(w, -1, 0, 0.4); glass(low, s, 0.1);
     m.box(p, a, len / 2 - 0.05, dep + 0.04, 0.1, y + 1.44, y + 1.56, TONE.pile);
     if (r(16) < 0.6) chimney(a - s * dep * 0.18, -len * 0.2, 4.15);
@@ -442,16 +468,26 @@ export function buildScenery() {
   const many = (m, places) => {
     const mesh = solid(new THREE.InstancedMesh(m.solid(), built, places.length));
     mesh.frustumCulled = false;
-    return (which) => {                                        // the places, by index, where it stands now
+    const lay = which => {                                     // the places, by index, where it stands now
       which.forEach((p, k) => { const { x, z, yaw, size = 1 } = places[p]; mesh.setMatrixAt(k, M.compose(V.set(x, groundAt(x, z), z), Q.setFromEuler(E.set(0, yaw, 0)), S.setScalar(size))); });
-      mesh.count = which.length;
+      mesh.count = which.length; lay.which = which;
       mesh.visible = which.length > 0;
       mesh.instanceMatrix.needsUpdate = true;
     };
+    lay.which = [];
+    return lay;
   };
-  // every house there will ever be, in the order they are built, and where each one ends
-  const street = new Model(), ends = [0]; PLOTS.forEach((p, k) => { dwelling(street, p, k); ends.push(street.pos.length / 3); });
-  const homes = solid(new THREE.Mesh(street.solid(), built)), steps = STEPS.map(f => { const m = new Model(); f(m); return many(m, FRAMES); });
+  // every house there will ever be, all in one; town.js says how much of each is to be seen
+  const street = new Model(), tall = []; street.home = [];
+  PLOTS.forEach((p, k) => {
+    const from = street.pos.length, ground = groundAt(p.x, p.z); street.plot = k; dwelling(street, p, k);
+    let top = 0, eaves = 9; for (let i = from; i < street.pos.length; i += 3) { top = Math.max(top, street.pos[i + 1] - ground); if (street.home[i + 1]) eaves = Math.min(eaves, street.pos[i + 1] - ground); }
+    tall.push([ground, top + 0.05, eaves]);
+  });
+  const town = buildTown(tall), walls = built.clone(), dark = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  walls.onBeforeCompile = sh => { built.onBeforeCompile(sh); raise(sh, town.map); }; walls.customProgramCacheKey = () => 'town';
+  dark.onBeforeCompile = sh => raise(sh, town.map, true);
+  const homes = solid(new THREE.Mesh(street.solid(), walls)), steps = STEPS.map(f => { const m = new Model(); f(m); return many(m, FRAMES); });
 
   // ---- what is for sale, laid out on the counters ----
   const wares = Object.fromEntries(Object.entries(WARES).map(([kind, f]) => {
@@ -461,6 +497,13 @@ export function buildScenery() {
     return [kind, mesh];
   }));
   const SHOWN = { food: ['fish', PAINT.fish], 'smoked fish': ['fish', PAINT.smoked], wood: ['log', 0xffffff], nets: ['net', 0xffffff] };
+
+  // ---- what the village has in store, along the shore ----
+  const stores = buildStores((good, n) => {
+    const m = new Model(); STORED[good](m);
+    const mesh = solid(new THREE.InstancedMesh(m.solid(), built, n)); mesh.frustumCulled = false;
+    return mesh;
+  });
 
   // ---- the woods ----
   solid(new THREE.Mesh(grove(TREES.slice(WORKED), SHRUBS).solid(), built));
@@ -473,23 +516,40 @@ export function buildScenery() {
 
   // ---- what the rest of the scene may ask of it ----
   const swaying = new Map(), slots = new Map();
-  let was = '', laid = '';
+  homes.customDepthMaterial = dark; homes.frustumCulled = false;
+  let was = '', laid = '', due = false, baked = -1, clock = 0;
   this.scenery = {
     /** One blow to a worked tree (index into TREES): it shivers and settles. `amount` 1 is an axe. */
     shakeTree: (index, amount = 1) => { if (slot[index]) swaying.set(index, { t: 0, amount }); },
     /** The frame a villager's own unfinished house is, an index into FRAMES, or undefined. */
     frameOf: id => slots.get(id),
-    /** `n` finished houses, and those going up: [{ id, done, frame }], `done` from 0 to 1,
-     *  `frame` where its builder stands, if anywhere: it is put up there unless that frame is taken. */
-    setHouses: (n, going = []) => {
+    /** The finished houses: how many have an owner and how many are the bank's, `over` how many seconds the change may be spread. */
+    setTown: (lived, bank = 0, over = 0) => { if (town.set(lived, bank, over) && !over) due = true; },
+    /** What is in store, by good, among `n` villagers. */
+    setStores: (have, n = 0, over = 0) => { if (stores.set(have, n, over)) due = true; },
+    /** What is drawn just now. */
+    drawn: () => ({ ...town.drawn(), stores: stores.drawn(), going: [...steps[0].which] }),
+    town, stores,
+    /** The houses going up: [{ id, done, frame }], `done` from 0 to 1, `frame` where its builder stands,
+     *  if anywhere: it is put up there unless that frame is taken. `brief`: they are done too soon for
+     *  anybody to see whose is whose, so they are shown in order, the furthest on first. */
+    setHouses: (going = [], brief = false) => {
+      if (brief) {
+        slots.clear();
+        const key = going.map(g => Math.floor(Math.min(0.99, g.done) * 3)).sort((a, b) => b - a).slice(0, FRAMES.length).join('');
+        if (key === was) return;
+        was = key;
+        steps.forEach((step, k) => step([...key].flatMap((c, i) => +c >= k ? [i] : [])));
+        due = true;
+        return;
+      }
       for (const id of [...slots.keys()]) if (!going.some(g => g.id === id)) slots.delete(id);
       for (const { id, frame } of going) if (!slots.has(id)) { const had = [...slots.values()], free = frame != null && !had.includes(frame) ? frame : FRAMES.findIndex((_, k) => !had.includes(k)); if (free >= 0) slots.set(id, free); }
-      const up = going.filter(g => slots.has(g.id)), key = `${n}|${up.map(g => `${slots.get(g.id)}:${g.done.toFixed(2)}`)}`;
+      const up = going.filter(g => slots.has(g.id)), key = `|${up.map(g => `${slots.get(g.id)}:${g.done.toFixed(2)}`)}`;
       if (key === was) return;
       was = key;
-      homes.geometry.setDrawRange(0, ends[Math.min(n, PLOTS.length)]); homes.visible = n > 0;
       steps.forEach((step, k) => step(up.filter(g => g.done >= k / 3).map(g => slots.get(g.id))));
-      this.bakeShadows();
+      due = true;
     },
     /**
      * What is for sale now, from the market's ladder: [{ good, offered }]. The more of a thing there is the
@@ -509,11 +569,16 @@ export function buildScenery() {
         }
       }
       for (const m of Object.values(wares)) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = m.instanceColor.needsUpdate = true; }
-      this.bakeShadows();
+      due = true;
     },
     // `pace`: how many times faster than life the village goes by. The water only quickens a little with it.
     tick: (dt, pace = 1) => {
-      if (!still.matches) time.value += dt * (1 + Math.min(1, (pace - 1) / 11));
+      if (!still.matches) time.value += dt * (1 + Math.min(1, (pace - 1) / 5));
+      clock += dt;
+      // a house takes a second or so to go up, and less when the village is in a hurry
+      if (town.tick(dt, 1.4 / Math.min(4, pace))) due = true;
+      if (stores.tick(dt, 0.8)) due = true;
+      if (due && clock - baked > 0.18) { due = false; baked = clock; this.bakeShadows(); }
       if (!swaying.size) return;
       for (const [i, s] of swaying) {
         s.t += dt * Math.min(3, pace);
@@ -524,5 +589,5 @@ export function buildScenery() {
       }
     },
   };
-  this.scenery.setHouses(0);
+  this.scenery.setHouses();
 }

@@ -14,7 +14,7 @@ const count = v => Math.round(v).toLocaleString('en'), small = v => String(+v.to
 const Legend = ({ of }) => <p className="legend">{of.map(([ink, name]) => <span key={name}><Mark ink={ink} />{name}</span>)}</p>;
 
 function Chart({ id, s, picked, onPick }) {
-  const h = s.history, rounds = h.map(r => r.round), marks = marksOf(s.policy, s.round), k = h.length - 1;
+  const h = s.life ?? s.history, rounds = h.map(r => r.round), marks = marksOf(s.policy, s.round), k = h.length - 1;
   const over = (title, chart, legend) => <figure><figcaption>{title}</figcaption>{legend}{chart}</figure>;
   if (id === 'prices') return over(`Prices, as a multiple of round ${rounds[0]}`,
     <Lines rounds={rounds} marks={marks} label="Price of each good as a multiple of its first price" tick={v => `${small(v)}×`}
@@ -26,7 +26,7 @@ function Chart({ id, s, picked, onPick }) {
   }
   if (id === 'needs') return over('Villagers hungry and cold',
     <Lines rounds={rounds} marks={marks} whole label="Villagers hungry and villagers cold, round by round" tick={count}
-      series={['hungry', 'cold'].map(measure).map(m => ({ key: m.id, color: m.ink, values: h.map(m.of), end: at => `${m.name} ${m.of(h[at])}` }))} />);
+      series={['hungry', 'cold'].map(measure).map(m => ({ key: m.id, color: m.ink, values: h.map(m.of), end: at => `${m.name} ${Math.round(m.of(h[at]))}` }))} />);
   if (id === 'wealth') {                                     // in the colour of what each of them is doing now, as in the list
     const rows = [...s.agents].sort((a, b) => b.wealth - a.wealth), at = new Set(rows.map(whereIs));
     return over('Net worth by villager, coins',

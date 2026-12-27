@@ -41,7 +41,7 @@ export default function Menu({ s, born, onEnter }) {
 
 function Existing({ s, onOpen, onNew }) {
   useEffect(() => warm(sizeOf(s)), []);                     // a new one may well be next
-  const live = s.running, total = s.hosted && s.maxRounds < 10_000 ? ` of ${s.maxRounds}` : '';
+  const live = s.running, total = s.hosted && s.maxRounds ? ` of ${s.maxRounds}` : '';
   return <section className="block">
     <h2>Your village</h2>
     <dl>

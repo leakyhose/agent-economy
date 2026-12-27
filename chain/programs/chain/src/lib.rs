@@ -121,7 +121,7 @@ pub mod chain {
         )?;
         let mut l = ctx.accounts.ledger.load_init()?;
         l.authority = ctx.accounts.authority.key();
-        l.num_agents = num_agents;
+        l.num_agents = num_agents as u16;
         l.round = 0;
         l.last_price = start_prices;
         for i in 0..num_agents as usize {
@@ -182,7 +182,7 @@ pub mod chain {
         let mut l = ctx.accounts.load_checked()?;
         let now = now(&l)?;
         let m0 = money(&l);
-        require!((agent as u32) < l.num_agents, EconErr::BadAgent);
+        require!(agent < l.num_agents, EconErr::BadAgent);
         require!(amount > 0, EconErr::BadAmount);
         require!(l.ltv_bps > 0, EconErr::CreditOff);
         require!(collateral[FOOD] == 0, EconErr::FoodNotCollateral);
@@ -236,7 +236,7 @@ pub mod chain {
         let mut l = ctx.accounts.load_checked()?;
         let now = now(&l)?;
         let m0 = money(&l);
-        require!((agent as u32) < l.num_agents, EconErr::BadAgent);
+        require!(agent < l.num_agents, EconErr::BadAgent);
         require!(l.slots[agent as usize].debt > 0, EconErr::NoLoan);
         accrue(&mut l, agent as usize, now)?;
         let s = &mut l.slots[agent as usize];
@@ -303,7 +303,7 @@ pub mod chain {
         let mut l = ctx.accounts.load_checked()?;
         let now = now(&l)?;
         let m0 = money(&l);
-        require!((agent as u32) < l.num_agents, EconErr::BadAgent);
+        require!(agent < l.num_agents, EconErr::BadAgent);
         require!(l.slots[agent as usize].debt > 0, EconErr::NoLoan);
         accrue(&mut l, agent as usize, now)?;
         let (price, penalty_bps, margin_bps) = (l.last_price, l.penalty_bps as u64, l.margin_bps as u128);
@@ -454,7 +454,7 @@ pub mod chain {
         let num_agents = ctx.accounts.load_checked()?.num_agents;
         let rent = Rent::get()?;
         for (i, (&agent, &bump)) in agents.iter().zip(bumps.iter()).enumerate() {
-            require!((agent as u32) < num_agents, EconErr::BadAgent);
+            require!(agent < num_agents, EconErr::BadAgent);
             let purse = &ctx.remaining_accounts[i];
             check_purse(purse.key, &ledger_key, agent, bump)?;
             if !purse.data_is_empty() {
@@ -513,7 +513,7 @@ pub mod chain {
         {
             let l = ctx.accounts.load_checked()?;
             for (i, (&agent, &bump)) in agents.iter().zip(bumps.iter()).enumerate() {
-                require!((agent as u32) < l.num_agents, EconErr::BadAgent);
+                require!(agent < l.num_agents, EconErr::BadAgent);
                 let purse = &ctx.remaining_accounts[i];
                 check_purse(purse.key, &ledger_key, agent, bump)?;
                 let cash = l.slots[agent as usize].cash;
@@ -570,7 +570,7 @@ pub mod chain {
     /// counted in the village's rounds and not in slots (`now`), so a loan costs the same and
     /// comes due on the same day however fast the days go by. The clock never runs backwards,
     /// and can only be taken up while nobody owes anything.
-    pub fn turn(ctx: Context<Write>, seq: u16, round: u16) -> Result<()> {
+    pub fn turn(ctx: Context<Write>, seq: u16, round: u32) -> Result<()> {
         let mut l = ctx.accounts.load_checked()?;
         require!(seq == l.next_seq, EconErr::OutOfTurn);
         require!(round > 0 && round >= l.clock && (l.clock > 0 || l.debt_total == 0), EconErr::BadClock);
@@ -581,7 +581,7 @@ pub mod chain {
 
     pub fn settle(ctx: Context<Write>, deltas: Vec<Delta>) -> Result<()> {
         let mut l = ctx.accounts.load_checked()?;
-        let n = l.num_agents;
+        let n = l.num_agents as u32;
         for d in deltas.iter() {
             require!((d.agent as u32) < n, EconErr::BadAgent);
             require!((d.good as usize) < N_GOODS, EconErr::BadGood);
@@ -631,7 +631,7 @@ pub mod chain {
         let ledger_key = ctx.accounts.ledger.key();
         let mut l = ctx.accounts.load_checked()?;
         let m0 = money(&l);
-        let n = l.num_agents;
+        let n = l.num_agents as u32;
 
         for w in bids.windows(2) {
             require!(w[0].limit >= w[1].limit, EconErr::BidsNotSorted);
@@ -1077,7 +1077,8 @@ fn mint_bump_for(ledger_key: &Pubkey) -> u8 {
 #[repr(C)]
 pub struct Ledger {
     pub authority: Pubkey,            //   0
-    pub num_agents: u32,              //  32
+    pub num_agents: u16,              //  32
+    pub next_seq: u16,                //  34  the `turn` due next (wraps)
     pub round: u32,                   //  36
     pub last_price: [u64; N_GOODS],   //  40  cents: food, wood, nets, boats, houses
     pub supply: u64,                  //  80  coins held by agents (not the bank)
@@ -1108,8 +1109,7 @@ pub struct Ledger {
     pub kappa_bps: u16,               // 278  capital ratio: lend at most equity × 10_000 / kappa
     pub margin_bps: u16,              // 280  margin call when debt > this share of collateral value
     pub max_term_units: u16,          // 282
-    pub clock: u16,                   // 284  the round it is, by `turn`; 0 = loans are counted in slots
-    pub next_seq: u16,                // 286  the `turn` due next (wraps)
+    pub clock: u32,                   // 284  the round it is, by `turn`; 0 = loans are counted in slots
     pub bank: AgentSlot,              // 288  cash = the bank's cash; goods = seized collateral for sale
     pub slots: [AgentSlot; MAX_AGENTS], // 360
 }

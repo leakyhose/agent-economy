@@ -87,8 +87,14 @@ function makeBrain(choice = CFG.PROVIDER, model) {
 // own run), and MAX_ROUNDS stops a run by itself, so a forgotten tab can't spend anyone's key.
 const HOSTED = process.env.HOSTED === '1';
 const MAX_ROUNDS = +process.env.MAX_ROUNDS || 0;
-// A scripted village costs nobody anything and can be over in a minute, so it is given longer.
-const roundsFor = brain => brain?.name === 'stub' && MAX_ROUNDS ? +process.env.SCRIPTED_ROUNDS || MAX_ROUNDS * 10 : MAX_ROUNDS;
+// A scripted village costs nobody anything: it goes on until somebody stops it (or closes the page, server.mjs).
+const roundsFor = brain => brain?.name === 'stub' ? 0 : MAX_ROUNDS;
+// So its log may not grow for ever either. Past this many bytes it keeps one round in a hundred and what the
+// viewer changed, and past twice that nothing more. A headless run is there to be read, and is logged whole.
+const LOG_FULL = (+process.env.LOG_FULL_MB || 200) * 1e6;
+const HEADLESS = !!(CFG.RUN_SECONDS || CFG.RUN_ROUNDS);
+const logs = (s, e) => s.logged < LOG_FULL || s.brain.name !== 'stub' || HEADLESS || s.logged < 2 * LOG_FULL && (e.type === 'round' ? e.round % 100 === 0 : e.type === 'policy' || e.type === 'prompt');
+const trim = map => { if (map.size > 2000) for (const k of map.keys()) { map.delete(k); if (map.size <= 1000) break; } };
 const tell = msg => { if (process.send) process.send(msg); };       // the front door, if there is one
 
 // ---- one simulation at a time --------------------------------------------------
@@ -113,7 +119,7 @@ function sendNews() {
 }
 const writeLines = s => { if (s.lines) { s.log.write(s.lines); s.lines = ''; } };
 function broadcast(e) {
-  const hurried = sim && sim.speed > 0 && sim.W.roundMs < HURRIED_MS, logged = !hurried || !REPEATS.has(e.type);
+  const hurried = sim && sim.speed > 0 && sim.W.roundMs < HURRIED_MS, logged = (!hurried || !REPEATS.has(e.type)) && (!sim || logs(sim, e));
   const all = !hurried || e.type === 'error' || e.type === 'ended' || e.type === 'tunables' || e.type === 'policy';
   const text = logged || all ? JSON.stringify(e) : '';
   if (all) { sendNews(); if (sseClients.size) send(`data: ${text}\n\n`); }
@@ -122,7 +128,11 @@ function broadcast(e) {
     if (e.type === 'round') news.round = { type: 'round', t: e.t, round: e.round, roundMs: Math.round(sim.W.roundMs), prices: e.prices, volumes: e.volumes, ms: e.ms, trades: [], agents: e.agents.map(a => ({ id: a.id, activity: a.activity, made: a.made })) };
     else if (e.type === 'decision') news.decided.set(e.agent, { type: 'decision', t: e.t, agent: e.agent, name: e.name, round: e.round, ms: e.ms, outcome: e.outcome, kept: e.kept, activity: e.activity, place: e.place, orders: [] });
   }
-  if (logged && sim) { sim.lines += text + '\n'; if (!hurried || e.type === 'round') writeLines(sim); }       // in a hurry, a round at a time
+  if (logged && sim) {                       // a few lines at a time: a write each was a call to the disk for every order
+    const s = sim;
+    s.lines += text + '\n'; s.logged += text.length + 1;
+    if (s.lines.length > 1 << 16) writeLines(s); else s.writing ??= setTimeout(() => { s.writing = null; writeLines(s); }, 100);
+  }
   // Each villager's decisions, kept for the dashboard's per-agent log (GET /agent). The
   // observation (`saw`) is left out — it is kilobytes a turn and is in events.jsonl anyway.
   if (e.type === 'decision' && sim?.agentLog) {
@@ -140,10 +150,11 @@ function broadcast(e) {
   if (e.type === 'round') {
     // the bank's collect signature for each collection / foreclosure, for the dashboard's bank feed
     for (const f of [...e.foreclosures, ...e.collected]) if (f.sig) sim.sigs.set(`${e.round}|${f.kind}|${f.name}`, f.sig);
+    trim(sim.sigs); trim(sim.sigOf);
     const W = sim.W, acts = {};
     for (const a of W.agents) { const k = a.activity?.task ?? 'deciding'; acts[k] = (acts[k] ?? 0) + 1; }
     const st = sim.brain.stats();
-    if (sim.speed > 0 && sim.W.roundMs < HURRIED_MS && e.round % 50) return;
+    if (sim.speed > 0 && sim.W.roundMs < HURRIED_MS && e.round % (e.round < 1000 ? 50 : 1000)) return;
     console.log(`round ${String(e.round).padStart(3)} | money ${coins(e.bank.supply)} debt ${coins(e.bank.debtTotal)} equity ${coins(e.bank.equity)} | ` +
       GOODS.map((g, i) => `${g} ${coins(e.prices[i])} (${e.volumes[i]})`).join('  ') +
       ` | fish ${acts.gather_food ?? 0} wood ${acts.gather_wood ?? 0} craft ${acts.craft_net ?? 0} smoke ${acts.smoke_fish ?? 0} build ${acts.build_house ?? 0} idle ${acts.idle ?? 0}` +
@@ -317,10 +328,10 @@ async function begin({ pick, model, agents, key, dials }) {
   }, null, 2));
   sim = { W, chain, brain, gen: myGen, startedAt: Date.now(), dir, sigs: new Map(), agentLog: new Map(), startSupply: CFG.AGENTS * CFG.START_CASH,
           paused: false, pausing: false, resumeClock: null, speed: 0, lately: [], mixed: false, chainMs: AHEAD ? 30 : 2 * CFG.SLOT_MS,
-          ...kept, lines: '', rounds: roundsFor(brain), keep: Math.max(200, Math.min(1000, Math.round(30_000 / CFG.AGENTS))),       // what is kept of each villager's log
+          ...kept, lines: '', logged: 0, rounds: roundsFor(brain), keep: Math.max(200, Math.min(1000, Math.round(30_000 / CFG.AGENTS))),       // what is kept of each villager's log
           log: fs.createWriteStream(path.join(dir, 'events.jsonl')) };
   ended = null;
-  tell({ running: dir });
+  tell({ running: dir, endless: !sim.rounds });
   console.log(`logging to ${path.relative(ROOT, dir)}/`);
   console.log(`\nstarted   provider=${brain.name}   agents=${CFG.AGENTS}   ledger ${chain.ledger.publicKey.toBase58()}`);
   console.log(`SETTLERS  ${chain.mint.toBase58()}   (mint authority: itself — no key for it exists)`);
@@ -354,7 +365,7 @@ async function begin({ pick, model, agents, key, dials }) {
     clearTimeout(timer); late.cancel?.();
     tools.close();
     const straggler = outcome === 'straggler';
-    if (outcome === 'timeout' || straggler) ac.abort();
+    if (outcome === 'timeout' || straggler) { ac.abort(); tools.quit?.(); }
     const ok = outcome === 'ok' && tools.answered();
     W.endDecision(a, ok);
     if (ok) a.decisions++;
@@ -396,7 +407,7 @@ async function begin({ pick, model, agents, key, dials }) {
     if (!alive()) return;
     if (sim.pausing) {
       sim.pausing = false;
-      sim.paused = true;
+      sim.paused = true; tell({ paused: true });
       console.log(`paused after round ${W.round}`);
     }
     if (sim.paused) {
@@ -476,7 +487,7 @@ function resume() {
     return 'pause cancelled';
   }
   if (!sim.paused) return 'not paused';
-  sim.paused = false;
+  sim.paused = false; tell({ paused: false });
   sim.resumeClock?.();
   console.log(`resumed at round ${sim.W.round}`);
   return 'resumed';
@@ -527,6 +538,10 @@ async function save(s, shown) {
 
 // a ticket is not a signature yet (ahead.mjs)
 const signed = sigs => (sigs ?? []).filter(s => s.sig[0] !== '~');
+
+const inCoins = h => ({ ...h, prices: h.prices.map(p => p / 100),
+  supply: h.supply / 100, debt: h.debt / 100, badDebt: h.badDebt / 100, equity: h.equity / 100, lendingCap: h.lendingCap / 100, writtenOff: h.writtenOff / 100,
+  gdp: h.gdp / 100, realGdp: (h.realGdp ?? 0) / 100, slack: h.slack / 100, credit: h.credit / 100, money: h.money / 100 });
 
 // ---- snapshot for the dashboard ------------------------------------------------
 function state() {
@@ -591,10 +606,9 @@ function state() {
     foreclosures: W.bankLog.filter(f => f.kind === 'foreclosed').slice(-8).reverse(),
     metrics: (h => h ? { ...h, gdp: h.gdp / 100, realGdp: (h.realGdp ?? 0) / 100, slack: h.slack / 100, credit: h.credit / 100, money: h.money / 100 } : null)(W.priceHistory.at(-1)),
     // live market: price history for the charts, last round's order book, recent trades
-    history: W.priceHistory.map(h => ({ ...h, prices: h.prices.map(p => p / 100),
-      supply: h.supply / 100, debt: h.debt / 100, badDebt: h.badDebt / 100, equity: h.equity / 100,
-      lendingCap: h.lendingCap / 100, writtenOff: h.writtenOff / 100,
-      gdp: h.gdp / 100, realGdp: (h.realGdp ?? 0) / 100, slack: h.slack / 100, credit: h.credit / 100, money: h.money / 100 })),
+    // the last rounds one by one, and the whole run as the charts draw it (world.mjs `life`), ending in the last round itself
+    history: W.priceHistory.slice(-60).map(inCoins),
+    life: (W.every > 1 ? [...W.life.filter(r => r.round < W.round), W.priceHistory.at(-1)] : W.life).map(inCoins),
     // every loan, repayment and foreclosure, newest first
     bankFeed: W.bankLog.slice(-14).reverse().map(f => ({ ...f, amount: f.amount / 100, ...(f.debt ? { debt: f.debt / 100 } : {}),
       ...(f.refund ? { refund: f.refund / 100 } : {}), sig: (sig => sig?.[0] === '~' ? sim.sigOf.get(sig) ?? null : sig ?? null)(sim.sigs.get(`${f.round}|${f.kind}|${f.name}`)) })),
@@ -691,8 +705,8 @@ if (process.send) {
   process.on('disconnect', () => process.exit(0));
   process.on('message', m => { if (m.prepare) prepare(m.prepare); });
 }
-// the hosted cap: a run that reaches MAX_ROUNDS stops itself
-if (MAX_ROUNDS) setInterval(() => { if (sim && !sim.stopping && sim.W.round >= sim.rounds) stop('finished').catch(e => console.error(`auto-stop: ${e.message}`)); }, 1000).unref();
+// the hosted cap: a run on somebody's key that reaches MAX_ROUNDS stops itself
+if (MAX_ROUNDS) setInterval(() => { if (sim?.rounds && !sim.stopping && sim.W.round >= sim.rounds) stop('finished').catch(e => console.error(`auto-stop: ${e.message}`)); }, 1000).unref();
 
 // ---- headless mode: RUN_SECONDS=45 or RUN_ROUNDS=100 starts immediately, prints a summary, exits ---
 // A round cap is what makes two runs comparable: by the clock, a slower model plays fewer rounds.

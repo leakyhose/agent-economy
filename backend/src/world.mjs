@@ -100,6 +100,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
     agents, tick: 0, round: 0,
     prices: [...initial.lastPrice],
     priceHistory: [], volumes: none(),
+    life: [], every: 1,                              // the whole run in at most LIFE rows, for the charts: each the average of `every` rounds
     pending: [], seq: 0,                             // seq: arrival order of orders, for price-time priority
     events: [], roundBusy: false, lastRound: null, lastBook: null, settlersSupply: null,
     lastLadder: null,                                // last round's book before clearing, per good (D6)
@@ -158,8 +159,8 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
   const ordersOf = a => a.draft ?? a.orders;
   // A bid for a house holds no cash back: nobody stops eating while they wait for a builder.
   // Houses clear last, on whatever cash is left by then (round() trims every bid to the cash there is).
-  W.reservedCash = a => ordersOf(a).filter(o => o.side === 'buy' && o.good !== HOUSES).reduce((s, o) => s + o.qty * o.limit, 0);
-  W.reservedGood = (a, g) => ordersOf(a).filter(o => o.side === 'sell' && o.good === g).reduce((s, o) => s + o.qty, 0);
+  W.reservedCash = a => { let s = 0; for (const o of ordersOf(a)) if (o.side === 'buy' && o.good !== HOUSES) s += o.qty * o.limit; return s; };
+  W.reservedGood = (a, g) => { let s = 0; for (const o of ordersOf(a)) if (o.side === 'sell' && o.good === g) s += o.qty; return s; };
   W.availCash = a => a.cash - W.reservedCash(a);
   W.availGood = (a, g) => a.goods[g] - W.reservedGood(a, g);
 
@@ -192,10 +193,20 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
   // Fishing conditions, one multiplier. A function, not a constant: Phase 5 moves it mid-run.
   W.catch = () => CFG.CATCH;
   // Sell-through over the last few rounds: units sold of units offered, per good (1 when nothing was offered).
+  // (Everybody asks, several times a round, and the answer changes once: it is kept until the next market.)
+  let kept = { of: null };
+  const sinceMarket = () => { const last = W.priceHistory.at(-1) ?? 'none yet'; return kept.of === last ? kept : kept = { of: last, sales: new Map(), traded: none().map(() => null), view: null }; };
   W.recentSales = (g, rounds = 5) => {
-    const h = W.priceHistory.slice(-rounds);
-    return { sold: h.reduce((s, r) => s + (r.volumes[g] ?? 0), 0), offered: h.reduce((s, r) => s + (r.offered?.[g] ?? 0), 0) };
+    const { sales } = sinceMarket(), k = rounds * GOODS.length + g;
+    let r = sales.get(k);
+    if (!r) {
+      const h = W.priceHistory.slice(-rounds);
+      sales.set(k, r = { sold: h.reduce((s, r) => s + (r.volumes[g] ?? 0), 0), offered: h.reduce((s, r) => s + (r.offered?.[g] ?? 0), 0) });
+    }
+    return r;
   };
+  /** What a structured look at the market shows, the same to everybody until the next one (tools.mjs view): not to be written on. */
+  W.marketView = make => sinceMarket().view ??= make();
   // Net worth: cash, plus every good held (pledged too) at its last price, minus debt with the
   // interest accrued to now. A house under construction counts as the wood in it. Cents.
   // It is no longer part of the score — only collateral, the standings and the metrics use it.
@@ -280,7 +291,7 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
   W.buildWoodLeft = a => W.houseWood(a) - (a.building?.wood ?? 0);   // wood the house in hand (or a fresh one) still takes
   // A good nobody has ever traded has no price: what agents are shown is what it costs to
   // make (nets, houses), never the opening price, which nobody paid.
-  W.traded = g => W.priceHistory.some(r => r.volumes[g] > 0);
+  W.traded = g => sinceMarket().traded[g] ??= W.priceHistory.some(r => r.volumes[g] > 0);
 
   // ---- what agents can do (called through tools.mjs) --------------------------
   // kept: the agent didn't decide in time and repeats its last job.
@@ -1243,6 +1254,8 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
       offered: bookStats.map(b => b.askQty + b.bankQty), wanted: bookStats.map(b => b.bidQty), catch: W.catch(),
       wellbeing: m.wellbeing, lifestyle: agents.reduce((s, a) => s + a.lifestyle, 0) / agents.length, ...m });
     if (W.priceHistory.length > 1000) W.priceHistory.shift();
+    chart(W.priceHistory.at(-1));
+    if (W.bankLog.length > 2000) W.bankLog.splice(0, 1000);
     mark('books');
     W.lastRound = { round: W.round, ms: Date.now() - t0, txs: sigs.length, sigs, decide, phases: phase };
     const sum = f => L.slots.reduce((s, x) => s + f(x), 0);
@@ -1286,6 +1299,19 @@ export function createWorld(chain, initial, { onEvent = () => {} } = {}) {
     // cost. Measured after the fact, so it is reported with the NEXT round, as `emitPrev`.
     W.emitMs = Date.now() - pt;
     phase.emit = W.emitMs;
+  }
+
+  // However old the village, its charts have to fit: when the rows run out, each two of them become one.
+  // The first round stays as it was, since prices are measured against it.
+  const LIFE = 400, mix = (a, b, m, n) => typeof b === 'number' ? (typeof a === 'number' ? (a * m + b * n) / (m + n) : b)
+    : Array.isArray(b) ? b.map((x, i) => mix(a?.[i], x, m, n)) : b && typeof b === 'object' ? Object.fromEntries(Object.keys(b).map(k => [k, mix(a?.[k], b[k], m, n)])) : b;
+  const join = (a, b) => ({ ...mix(a, b, a.of, b.of), round: b.round, of: a.of + b.of });
+  function chart(row) {
+    const last = W.life.at(-1), r = { ...row, of: 1 };
+    if (W.life.length > 1 && last.of < W.every) W.life[W.life.length - 1] = join(last, r); else W.life.push(r);
+    if (W.life.length <= LIFE) return;
+    const [first, ...rest] = W.life; W.every *= 2; W.life = [first];
+    for (let i = 0; i < rest.length; i += 2) W.life.push(rest[i + 1] ? join(rest[i], rest[i + 1]) : rest[i]);
   }
 
   // ---- how the economy is doing, once a round ------------------------------------
