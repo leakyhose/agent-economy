@@ -608,7 +608,7 @@ function state() {
     // live market: price history for the charts, last round's order book, recent trades
     // the last rounds one by one, and the whole run as the charts draw it (world.mjs `life`), ending in the last round itself
     history: W.priceHistory.slice(-60).map(inCoins),
-    life: (W.every > 1 ? [...W.life.filter(r => r.round < W.round), W.priceHistory.at(-1)] : W.life).map(inCoins),
+    life: (W.every > 1 ? [...W.life.filter(r => r.round < W.round), W.priceHistory.at(-1)] : W.life).map(inCoins), every: W.every,
     // every loan, repayment and foreclosure, newest first
     bankFeed: W.bankLog.slice(-14).reverse().map(f => ({ ...f, amount: f.amount / 100, ...(f.debt ? { debt: f.debt / 100 } : {}),
       ...(f.refund ? { refund: f.refund / 100 } : {}), sig: (sig => sig?.[0] === '~' ? sim.sigOf.get(sig) ?? null : sig ?? null)(sim.sigs.get(`${f.round}|${f.kind}|${f.name}`)) })),
@@ -663,7 +663,12 @@ function setTunables(body) {
 const server = http.createServer(async (req, res) => {
   try {
     const pathname = new URL(req.url, 'http://localhost').pathname;
-    if (pathname === '/state') return json(res, state());
+    if (pathname === '/state') {
+      // The run so far is most of it, so a page says up to which round it has it (?since=<round>,<every>) and is
+      // sent the rest, or all of it again once the rows have been averaged further (`every`).
+      const s = state(), had = /[?&]since=(\d+),(\d+)/.exec(req.url);
+      return json(res, had && s.life && s.every === +had[2] ? { ...s, since: +had[1], life: s.life.filter(r => r.round > +had[1]) } : s);
+    }
     // one villager's whole run: every decision it made and every line it was told, oldest first
     if (pathname === '/agent' && req.method === 'GET') {
       const id = +new URL(req.url, 'http://localhost').searchParams.get('id');
