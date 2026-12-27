@@ -227,11 +227,12 @@ function openDoor() {
       const stream = req.url.startsWith('/events');
       const { host, cookie, 'accept-encoding': _, ...headers } = req.headers;
       const up = http.request({ host: '127.0.0.1', port: g.port, path: req.url, method: req.method, headers }, r => {
-        const type = r.headers['content-type'] ?? '', zip = !stream && zips(req, type);
+        const type = r.headers['content-type'] ?? '', zip = zips(req, stream ? 'json' : type);
         const head = { 'content-type': type, 'cache-control': stream ? 'no-cache, no-transform' : 'no-store', ...(stream ? { 'x-accel-buffering': 'no' } : {}) };
         res.writeHead(r.statusCode, zip ? { ...head, 'content-encoding': 'gzip' } : head);
         if (stream) res.flushHeaders();
-        (zip ? r.pipe(zlib.createGzip({ level: 4 })) : r).pipe(res);
+        // at top speed the news repeats itself ten times over; every piece of it still leaves as it comes
+        (zip ? r.pipe(zlib.createGzip(stream ? { level: 4, flush: zlib.constants.Z_SYNC_FLUSH } : { level: 4 })) : r).pipe(res);
         r.on('error', () => res.destroy());
       });
       up.on('error', () => { if (!res.headersSent) json(req, res, { error: 'That village has stopped.' }, 502); else res.end(); resolve(res.statusCode); });

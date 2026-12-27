@@ -136,6 +136,8 @@ index 0.53 vs 0.54), so differences much larger than that are real.
 - Prices in a long scripted run fall from about 1 to 0.2 by round 500, then go up and down between 0.2 and 1 with credit. The
   villagers' idea of "few coins" follows the cost of living (`level`, `stub.mjs`); with fixed sums they all felt broke
   once prices had fallen, sold their houses, and by round 1,000 nobody borrowed or bought.
+- Data sent: the public site's traffic goes through Vercel's free plan (100 GB a month), so `/events` is gzipped as it goes,
+  `store.js` asks `/state` only for the rows of `life` it does not have (`?since=`), and a hidden tab does not poll.
 - `backend/src/tunables.mjs` — the dashboard's dials.
 - `chain/programs/chain/src/lib.rs` — the Anchor program. Rebuild (`anchor build`) and
   restart the validator after any change, or every settle fails. On ARM, and for the 2.2 validator, that is

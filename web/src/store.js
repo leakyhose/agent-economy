@@ -2,7 +2,7 @@
 //
 // There is one of each, shared by everything on the page, so the scene and the feed never restart.
 
-const POLL_MS = 1000, SOONEST_MS = 400;     // rounds can come ten a second: the whole state is not fetched for each
+const POLL_MS = 1000, SOONEST_MS = 700;     // rounds can come ten a second: the whole state is not fetched for each
 
 let snapshot = null;        // the last successful /state
 let error = null;           // the last fetch error, or null
@@ -39,14 +39,25 @@ export function refresh(fresh) {
 }
 let soon = null, askedAt = 0;
 function refreshSoon() {
+  if (document.hidden) return;
   soon ??= setTimeout(() => { soon = null; refresh(); }, Math.max(0, askedAt + SOONEST_MS - Date.now()));
+}
+// The run so far, for the charts, is most of a /state: only the rows the page does not have yet are asked
+// for. The last two may still change, one being the latest round and one the average it is going into.
+let life = [], lifeOf = null, every = 0;
+const since = () => life.length > 2 ? `?since=${life.at(-3).round},${every}` : '';
+function withLife(s) {
+  if (s.since != null && s.chain?.ledger !== lifeOf) { life = []; const { life: _, ...rest } = s; return rest; }   // another village: all of it, next time
+  life = s.since != null ? [...life.filter(r => r.round <= s.since), ...s.life] : s.life ?? [];
+  lifeOf = s.chain?.ledger; every = s.every;
+  return s.life ? { ...s, life } : s;
 }
 async function ask() {
   askedAt = Date.now();
   try {
-    const res = await fetch('/state', { cache: 'no-store' });
+    const res = await fetch(`/state${since()}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`state request failed (${res.status})`);
-    snapshot = await res.json();
+    snapshot = withLife(await res.json());
     keepSettled(snapshot);
     error = null;
   } catch (e) {
@@ -81,7 +92,9 @@ function start() {
   if (timer) return;
   openEvents();
   refresh();
-  timer = setInterval(refresh, POLL_MS);
+  // nobody is looking at a hidden page: it is brought up to date when they come back to it
+  timer = setInterval(() => { if (!document.hidden && Date.now() - askedAt >= SOONEST_MS) refresh(); }, POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }
 
 /** Subscribe to every snapshot. Called at once with what we already have. */
